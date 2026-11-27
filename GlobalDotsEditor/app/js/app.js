@@ -501,6 +501,17 @@ async function askKb() {
 $('#bAsk').onclick = askKb;
 $('#askQ').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || !e.shiftKey)) { e.preventDefault(); askKb(); } });
 
+/* shared folder without a dictionary yet: let the user copy their rules.txt into it */
+async function offerRulesImport() {
+  const r = await message('No dictionary in this folder', `The folder “${S.settings.machine}” has no data\\rules.txt, so no word has a Global Dots sign yet.\n\nChoose your rules.txt file now. It is copied into the shared folder for the whole team.`, [['Later', 'cancel'], ['Choose rules.txt…', 'ok', true]]);
+  if (r !== 'ok') return;
+  const inp = el('input', { type: 'file', accept: '.txt', onchange: async () => {
+    const f = inp.files[0]; if (!f) return;
+    try { S.baseRules = await f.text(); await API.post('/api/rules', S.baseRules); rebuildDict(); refreshAll(); setStatus(`Dictionary loaded: ${S.dict.words.size} words/signs`); toast('Dictionary saved in the shared folder'); }
+    catch (e) { message('Could not save the dictionary', e.message); }
+  } }); inp.click();
+}
+
 /* --------------------------------------------------------------------- boot */
 async function boot() {
   try {
@@ -515,7 +526,8 @@ async function boot() {
   globalSig = settingsSig(); updateAllState();
   S.blocks = [newBlock('title'), newBlock('paragraph')];
   rebuildDict(); refreshAll(); focusBlock(0);
-  const n = [...S.dict.words.keys()].length; setStatus(`Dictionary loaded: ${n} words/signs`);
+  const n = [...S.dict.words.keys()].length; setStatus(`Dictionary loaded: ${n} words/signs` + (FOLDER ? ` · folder: ${S.settings.machine}` : ''));
+  if (FOLDER && !S.baseRules.trim()) offerRulesImport();
   ollamaCheck();
 }
 
