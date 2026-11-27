@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Global Dots Editor</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand">⠿ Global Dots Editor</div>
+  <div id="projName" class="projname" title="Click to rename / name your project">Untitled project</div>
+  <span id="saveState" class="savestate"></span>
+  <button id="userTag" class="sm" title="Your name: your projects are kept in your own folder" hidden></button>
+  <div class="spacer"></div>
+  <button id="bNew">New</button>
+  <button id="bOpen">Open…</button>
+  <button id="bSave" class="primary">Save</button>
+  <button id="bImport">Import text…</button>
+  <button id="bExport" class="accent">Finish &amp; export .brl</button>
+  <button id="bPanel" title="Show / hide style settings, assistant and dictionary">⚙ Styles &amp; tools</button>
+  <button id="bSettings">Settings</button>
+  <button id="bExit" title="Stop the program">Exit</button>
+</header>
+
+<main id="cols" class="noleft">
+  <!-- LEFT: styles / assistant / dictionary -->
+  <aside id="left">
+    <div class="tabs">
+      <button data-tab="styles" class="on">Styles</button>
+      <button data-tab="dict">Dictionary</button>
+      <button data-tab="ask">Ask / Knowledge</button>
+    </div>
+
+    <section id="tab-styles" class="tab on">
+      <h3>Apply style <small>(Ctrl+1…8)</small></h3>
+      <div id="palette"></div>
+      <button id="bSaveAll" class="primary wide" title="Use the style and page settings below in every project, now and in the future">✓ Save these settings for all projects</button>
+      <div id="allState" class="note"></div>
+      <h3>Style settings <span id="editingName"></span></h3>
+      <div id="styleForm" class="form"></div>
+      <h3>Page</h3>
+      <div id="pageForm" class="form"></div>
+    </section>
+
+    <section id="tab-dict" class="tab">
+      <input id="dictSearch" type="search" placeholder="Search word or code…">
+      <button id="bAddSymbol" class="primary wide">+ Add new word / symbol</button>
+      <div id="dictList"></div>
+    </section>
+
+    <section id="tab-ask" class="tab">
+      <h3>Ask about Global Dots</h3>
+      <textarea id="askQ" rows="3" placeholder="e.g. How do I show a future time? What is the rule for a Box Main Thought?"></textarea>
+      <div class="btnrow"><button id="bAsk" class="primary">Find answer</button><span id="askState" class="note"></span></div>
+      <div id="askOut" class="aibox kbout"></div>
+      <h3>Knowledge <span id="kbCount" class="badge"></span></h3>
+      <div class="note">Documents here are shared with the whole team and used by the AI (search + Ollama answers). Add rules, style guides, examples, decisions…</div>
+      <div class="btnrow"><button id="bKbFile" class="sm primary">+ Add file (.txt .md .docx .csv)</button><button id="bKbNote" class="sm">+ Write a note</button></div>
+      <div id="kbList"></div>
+    </section>
+  </aside>
+
+  <!-- CENTER: source text -->
+  <section id="editor">
+    <div class="pane-title">
+      <b>Source text</b>
+      <span class="hint">Enter = new paragraph · Ctrl+1…8 = style</span>
+      <div class="spacer"></div>
+      <button id="bAddBlock">+ Paragraph</button>
+    </div>
+    <div id="ribbon" title="Click a style to apply it to the paragraph you are in"></div>
+    <div id="blocks"></div>
+    <div id="aiDock">
+      <div id="aiHead">
+        <b>💡 AI suggestions</b> <span class="hint">built-in offline AI · <span id="aiStatus"></span></span>
+        <div class="spacer"></div>
+        <label class="chk sm"><input id="shareNew" type="checkbox" checked> save new signs for all projects</label>
+        <button id="bLearned" class="sm" title="What the AI learned about how your signs are built">What it learned</button>
+        <button id="bDock" class="sm" title="Show / hide">▾</button>
+      </div>
+      <div id="aiBody">
+        <div id="aiLearned" class="learned" hidden></div>
+        <div class="aicols">
+          <div><h4>This paragraph</h4><div id="aiBlock" class="aibox"></div></div>
+          <div><h4>Words with no sign <span id="unkCount" class="badge"></span></h4><div id="aiUnknown" class="aibox"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- RIGHT: braille preview -->
+  <section id="preview">
+    <div class="pane-title">
+      <b>Global Dots preview</b> <span id="pageInfo" class="hint"></span>
+      <div class="spacer"></div>
+      <div class="seg" id="viewSeg"><button data-v="braille" class="on">⠃ Braille</button><button data-v="ascii">ASCII</button></div>
+      <button id="bGuides" title="Show the 34 cells of every line as dots, plus a cell ruler">· Guides</button>
+      <button id="zOut" title="Smaller">A−</button><button id="zIn" title="Bigger">A+</button>
+    </div>
+    <div id="pages"></div>
+  </section>
+</main>
+<footer id="status"><span id="statusText">Ready</span><span class="spacer"></span><span id="statusStats"></span></footer>
+
+<!-- dialogs -->
+<dialog id="dlgName"><form method="dialog"><h3>Project name</h3><p class="note">The name is used for the folder, the saved work, the source .txt and the .brl file.</p>
+  <input id="nameInput" type="text" maxlength="80" placeholder="e.g. Lesson 12"><div class="btns"><button value="cancel">Cancel</button><button value="ok" class="primary" id="nameOk">OK</button></div></form></dialog>
+
+<dialog id="dlgOpen"><form method="dialog"><h3>Open project</h3><div id="openList" class="list"></div><div class="btns"><button value="cancel">Close</button></div></form></dialog>
+
+<dialog id="dlgSymbol"><form method="dialog"><h3>Add word / symbol</h3>
+  <label>Word or phrase <input id="symWord" type="text" placeholder="e.g. Preaching"></label>
+  <label>Global Dots code <input id="symCode" type="text" class="mono" placeholder="e.g. G33HH"></label>
+  <div id="symPreview" class="symprev"></div>
+  <div id="symWarn" class="warn"></div>
+  <div class="note">Suggestions from the offline AI (you decide):</div>
+  <div id="symCands" class="cands"></div>
+  <label class="chk"><input id="symShared" type="checkbox" checked> Save in the shared dictionary (all projects)</label>
+  <div class="btns"><button value="cancel">Cancel</button><button value="ok" class="primary" id="symOk">Add</button></div></form></dialog>
+
+<dialog id="dlgSettings"><form method="dialog"><h3>Settings</h3>
+  <label>Projects folder <input id="setDir" type="text"></label>
+  <label>Ollama address <input id="setUrl" type="text"></label>
+  <label>Ollama model <select id="setModel"></select></label>
+  <div id="setOllama" class="note"></div>
+  <label>Dictionary file (rules.txt) <input id="setRules" type="file" accept=".txt"></label>
+  <div class="note">Loading a new rules.txt replaces the base dictionary. Words you added yourself are kept.</div>
+  <label class="chk"><input id="setStyleDefault" type="checkbox"> Save the current styles as my defaults for new projects</label>
+  <div class="btns"><button value="cancel">Cancel</button><button value="ok" class="primary" id="setOk">Save settings</button></div></form></dialog>
+
+<dialog id="dlgUser"><form method="dialog"><h3>Who are you?</h3><p class="note">Your name keeps your projects in your own folder, separate from your colleagues'. Use the same name every time.</p>
+  <input id="userInput" type="text" maxlength="40" placeholder="e.g. Maria"><div class="btns"><button value="ok" class="primary" id="userOk">OK</button></div></form></dialog>
+
+<dialog id="dlgConnect"><form method="dialog" onsubmit="return false"><h3>Connect to the shared folder</h3>
+  <p class="note">Choose the team's shared folder once (for example <b>\\server\share\GlobalDots</b>). Your projects, the dictionary and the knowledge documents are stored there. Your browser will ask you to allow access.</p>
+  <div id="connMsg" class="warn"></div>
+  <div class="btns"><button type="button" id="connReuse" class="primary" hidden></button><button type="button" id="connPick" class="primary">Choose shared folder…</button></div></form></dialog>
+
+<dialog id="dlgNote"><form method="dialog"><h3>New knowledge note</h3>
+  <label>Title <input id="noteTitle" type="text" maxlength="60" placeholder="e.g. Rules for time words"></label>
+  <label>Text <textarea id="noteText" rows="10" placeholder="Write what the AI should know…"></textarea></label>
+  <div class="btns"><button value="cancel">Cancel</button><button value="ok" class="primary" id="noteOk">Save note</button></div></form></dialog>
+
+<dialog id="dlgMsg"><form method="dialog"><h3 id="msgTitle"></h3><div id="msgBody" class="msgbody"></div><div class="btns" id="msgBtns"></div></form></dialog>
+
+<div id="offline" hidden>
+  <div class="card">
+    <h2>The Global Dots program is not running</h2>
+    <p id="offlineWhy"></p>
+    <ol>
+      <li>Close this browser tab.</li>
+      <li>Open the folder <b>GlobalDotsEditor</b> and double-click <b>Launch Global Dots Editor.bat</b>.</li>
+      <li>Keep the black window open while you work. The editor opens by itself.</li>
+    </ol>
+    <p class="note">Do not open <code>index.html</code> directly, and do not click <b>Exit</b> before you finish.</p>
+    <button class="primary" onclick="location.reload()">Try again</button>
+  </div>
+</div>
+<div id="toast"></div>
+<script src="js/core.js"></script>
+<script src="js/model.js"></script>
+<script src="js/knowledge.js"></script>
+<script src="js/folder.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

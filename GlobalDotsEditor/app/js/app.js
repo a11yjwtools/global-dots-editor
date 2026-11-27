@@ -1,0 +1,586 @@
+/* Global Dots Editor - user interface */
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k === 'style') e.style.cssText = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v); } kids.flat().forEach(c => e.append(c && c.nodeType ? c : document.createTextNode(c == null ? '' : c))); return e; };
+
+let GD_USER = ''; try { GD_USER = localStorage.getItem('gdUser') || ''; } catch { }
+const API = {
+  async req(path, opt = {}) {
+    opt = { ...opt, headers: { ...(opt.headers || {}), ...(GD_USER ? { 'X-GD-User': encodeURIComponent(GD_USER) } : {}) } };
+    let r; try { r = FOLDER ? await Local.req(path, opt) : await fetch(path, opt); } catch (e) { showOffline(e); throw e; }
+    if (!r.ok) throw new Error((await r.text()) || r.status); return r;
+  },
+  json(p) { return this.req(p).then(r => r.json()); },
+  text(p) { return this.req(p).then(r => r.text()); },
+  post(p, body) { return this.req(p, { method: 'POST', headers: { 'X-GD-Client': '1', 'Content-Type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body) }); }
+};
+
+function showOffline(e) {
+  const o = document.getElementById('offline'); if (!o || !o.hidden) return;
+  const remote = !['localhost', '127.0.0.1', '[::1]', ''].includes(location.hostname);
+  document.getElementById('offlineWhy').textContent = location.protocol === 'file:'
+    ? 'This page was opened straight from the folder. It must be started with the launcher so the program can save your work.'
+    : remote ? 'The team server does not answer (' + (e && e.message ? e.message : 'no answer') + '). Check your network connection, or ask whoever runs the server PC to start “Start Team Server.bat”. Your last saved work is safe on the server.'
+      : 'The black program window was closed, or it stopped (' + (e && e.message ? e.message : 'no answer') + ').';
+  o.hidden = false;
+}
+
+/* ------------------------------------------------------------------ state */
+const S = {
+  name: '', blocks: [], styles: cloneStyles(DEFAULT_STYLES), page: { ...DEFAULT_PAGE }, projectRules: '',
+  baseRules: '', sharedRules: '', dict: null, layout: null, sel: 0, view: 'braille', fs: 16, settings: {},
+  styleModel: new StyleModel(), wordModel: null, codegen: null, dirty: false, ollama: { ok: false, models: [] }, nextId: 1, editingStyle: 'main'
+};
+const styleMap = () => Object.fromEntries(S.styles.map(s => [s.id, s]));
+const getStyle = id => S.styles.find(s => s.id === id) || S.styles[0];
+const newBlock = (style = 'paragraph', text = '') => ({ id: S.nextId++, style, text });
+
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2200); }
+function setStatus(msg) { $('#statusText').textContent = msg; }
+function dialog(id) { const d = $(id); return new Promise(res => { d.addEventListener('close', () => res(d.returnValue), { once: true }); d.returnValue = 'cancel'; d.showModal(); }); }
+async function message(title, body, buttons = [['OK', 'ok', true]]) {
+  $('#msgTitle').textContent = title; $('#msgBody').textContent = body;
+  const b = $('#msgBtns'); b.innerHTML = ''; buttons.forEach(([label, val, primary]) => b.append(el('button', { value: val, class: primary ? 'primary' : '' }, label)));
+  return dialog('#dlgMsg');
+}
+
+/* ------------------------------------------------------------- dictionary */
+function rebuildDict() {
+  S.dict = buildDictionary([[parseRules(S.baseRules), 'base'], [parseRules(S.sharedRules), 'shared'], [parseRules(S.projectRules), 'project']]);
+  S.codegen = new CodeGen(S.dict);
+  S.wordModel = new WordModel(S.styleModel); S.wordModel.rebuild([...S.dict.words.keys()]);
+  S.blocks.forEach(b => b._v = null);
+}
+function addEntryLine(word, code) { return code ? `1 [${word.toUpperCase()}]=${code} -` : `# SKIP ${word.toUpperCase()}`; }
+async function skipWord(word) { await addEntry(word, '', shareNew()); toast(`“${word}” will be left out (no sign needed)`); }
+async function addEntry(word, code, shared) {
+  const line = addEntryLine(word, code);
+  if (shared) { S.sharedRules = await (await API.post('/api/custom/append', line)).text(); }   // server merges, so colleagues' new signs are never overwritten
+  else { S.projectRules = (S.projectRules.trimEnd() + '\n' + line).trim() + '\n'; }
+  S.dirty = true; rebuildDict(); refreshAll(); scheduleSave(); toast(`Added ${word.toUpperCase()} = ${code}`);
+}
+
+/* ------------------------------------------------------------ compute/layout */
+function ensureTranslated(b) {
+  if (b._v === S.dict.version && b._t === b.text) return;
+  const r = translate(b.text, S.dict); b._code = r.code; b._unk = r.unknown; b._v = S.dict.version; b._t = b.text;
+}
+function relayout() {
+  S.blocks.forEach(ensureTranslated);
+  S.layout = paginate(S.blocks.map(b => ({ style: b.style, code: b._code })), styleMap(), S.page);
+}
+function allUnknown() {
+  const m = new Map();
+  S.blocks.forEach((b, i) => { if (getStyle(b.style).pageBreak) return; (b._unk || []).forEach(u => { const k = u.word.toLowerCase(); if (!m.has(k)) m.set(k, { ...u, blocks: [] }); m.get(k).blocks.push(i); }); });
+  return [...m.values()];
+}
+
+/* ----------------------------------------------------------------- preview */
+let renderedPages = [];
+function renderPreview() {
+  relayout();
+  const host = $('#pages'); host.className = S.view + (S.guides ? ' guides' : ''); host.style.setProperty('--fs', S.fs + 'px');
+  const L = S.layout;
+  while (host.children.length > L.pages.length) host.lastChild.remove();
+  L.pages.forEach((pg, pi) => {
+    const sig = S.view + '|' + S.page.cols + '|' + pg.rows.map(r => r.text + r.b).join('~');
+    if (renderedPages[pi] === sig && host.children[pi]) return;
+    renderedPages[pi] = sig;
+    const page = el('div', { class: 'page', 'data-p': pi }, el('div', { class: 'ph' }, el('span', {}, 'Page ' + (S.page.firstPageNumber + pi)), el('span', {}, `${S.page.rows} lines × ${S.page.cols} cells`)));
+    const ruler = el('div', { class: 'row ruler', title: 'Cell numbers' });
+    for (let c = 1; c <= S.page.cols; c++) ruler.append(el('span', { class: 'c' }, (c === 1 || c % 5 === 0 || c === S.page.cols) ? String(c) : '·'));
+    page.append(ruler);
+    pg.rows.forEach((r, ri) => {
+      const row = el('div', { class: 'row' + (r.pn ? ' pn' : ''), 'data-b': r.b, 'data-r': ri });
+      const frag = document.createDocumentFragment();
+      for (let c = 0; c < S.page.cols; c++) { const ch = r.text[c] || ' '; const sp = el('span', { class: ch === ' ' ? 'c e' : 'c' }); sp.textContent = ch === ' ' ?' ' : ch; frag.append(sp); }
+      row.append(frag); page.append(row);
+    });
+    if (host.children[pi]) host.replaceChild(page, host.children[pi]); else host.append(page);
+  });
+  renderedPages.length = L.pages.length;
+  markUnknownInPreview();
+  highlight(S.sel, false);
+  const unk = allUnknown().length, words = S.blocks.reduce((n, b) => n + (b.text.match(/\S+/g) || []).length, 0);
+  $('#pageInfo').textContent = `${L.pages.length} page${L.pages.length > 1 ? 's' : ''}`;
+  $('#statusStats').textContent = `${S.blocks.length} blocks · ${words} words · ${unk ? unk + ' not in dictionary' : 'all words found'}`;
+}
+function markUnknownInPreview() {
+  $$('#pages .row').forEach(r => { const t = $$('.c', r).map(c => c.textContent).join(''); if (t.includes('[')) { let inBr = false; $$('.c', r).forEach(c => { const ch = c.textContent; if (ch === '[') inBr = true; c.classList.toggle('bad', inBr); if (ch === ']') inBr = false; }); } });
+}
+function highlight(i, scroll) {
+  $$('#pages .row.hl').forEach(r => r.classList.remove('hl'));
+  const rows = $$(`#pages .row[data-b="${i}"]`); rows.forEach(r => r.classList.add('hl'));
+  if (scroll && rows[0]) { const host = $('#pages'), r = rows[0].getBoundingClientRect(), h = host.getBoundingClientRect(); if (r.top < h.top + 20 || r.bottom > h.bottom - 20) rows[0].scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+}
+
+/* ------------------------------------------------------------------ editor */
+function renderPalette() {
+  for (const [host, withKey] of [[$('#palette'), true], [$('#ribbon'), false]]) {
+    host.innerHTML = '';
+    S.styles.forEach((st, i) => host.append(el('button', { 'data-s': st.id, title: i < 9 ? 'Ctrl+' + (i + 1) : '', style: `--c:${st.color}`, class: (S.blocks[S.sel] && S.blocks[S.sel].style === st.id) ? 'on' : '', onmousedown: e => e.preventDefault(), onclick: () => applyStyle(st.id) }, st.name, withKey && i < 9 ? el('i', {}, 'Ctrl+' + (i + 1)) : '')));
+  }
+}
+function applyStyle(id) { const b = S.blocks[S.sel]; if (!b) return; b.style = id; S.editingStyle = id; changed(); renderBlocks(); renderPalette(); renderStyleForm(); focusBlock(S.sel); }
+
+function renderBlocks() {
+  const host = $('#blocks'); host.innerHTML = '';
+  S.blocks.forEach((b, i) => host.append(blockEl(b, i)));
+  S.blocks.forEach((b, i) => { autosize($('textarea', host.children[i])); updateChips(i); });
+}
+function blockEl(b, i) {
+  const st = getStyle(b.style);
+  const sel = el('select', { onchange: e => { b.style = e.target.value; S.sel = i; S.editingStyle = b.style; changed(); renderBlocks(); renderPalette(); renderStyleForm(); } },
+    S.styles.map(s => el('option', { value: s.id, selected: s.id === b.style }, s.name)));
+  const ta = el('textarea', { rows: 1, placeholder: st.pageBreak ? '(page break)' : 'Type or paste text…', spellcheck: 'true', 'data-i': i });
+  ta.value = b.text;
+  if (st.pageBreak) ta.style.display = 'none';
+  ta.addEventListener('input', () => { b.text = ta.value.replace(/\n/g, ' '); if (b.text !== ta.value) ta.value = b.text; autosize(ta); S.sel = i; syncLock = performance.now() + 350; changed(true); updateChips(i); suggestForBlock(i); });
+  ta.addEventListener('click', () => alignPreview(i, true));
+  ta.addEventListener('keyup', e => { if (/^(Arrow|Home|End|Page)/.test(e.key)) alignPreview(i, true); });
+  ta.addEventListener('focus', () => selectBlock(i));
+  ta.addEventListener('keydown', e => blockKey(e, i, ta));
+  ta.addEventListener('paste', e => {
+    const t = (e.clipboardData || window.clipboardData).getData('text');
+    if (/\r?\n/.test(t.trim())) { e.preventDefault(); const parts = t.split(/\r?\n/).map(s => s.trim()).filter(Boolean); const s0 = ta.selectionStart, s1 = ta.selectionEnd; ta.value = ta.value.slice(0, s0) + parts[0] + ta.value.slice(s1); b.text = ta.value; parts.slice(1).forEach((p, k) => S.blocks.splice(i + 1 + k, 0, newBlock(b.style, p))); changed(); renderBlocks(); focusBlock(i + parts.length - 1); }
+  });
+  const tools = el('div', { class: 'tools' },
+    el('button', { title: 'Move up', onclick: () => moveBlock(i, -1) }, '▲'), el('button', { title: 'Move down', onclick: () => moveBlock(i, 1) }, '▼'),
+    el('button', { title: 'Insert block below', onclick: () => insertBlock(i + 1, b.style) }, '+'), el('button', { title: 'Delete block', onclick: () => deleteBlock(i) }, '✕'));
+  return el('div', { class: 'block' + (i === S.sel ? ' sel' : ''), style: `--c:${st.color}`, 'data-i': i }, sel, st.pageBreak ? el('div', { class: 'pagebreak-line' }, '── page break ──') : ta, tools, el('div', { class: 'chips' }));
+}
+function autosize(ta) { if (!ta) return; ta.style.height = 'auto'; ta.style.height = Math.max(32, ta.scrollHeight + 2) + 'px'; }
+function blockKey(e, i, ta) {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); insertBlock(i + 1, S.blocks[i].style, ta.value.slice(ta.selectionStart)); if (ta.selectionStart < ta.value.length) { S.blocks[i].text = ta.value.slice(0, ta.selectionStart); } renderBlocks(); focusBlock(i + 1, 0); changed(); }
+  else if (e.key === 'Enter') e.preventDefault();
+  else if (e.key === 'Backspace' && !ta.value && S.blocks.length > 1) { e.preventDefault(); deleteBlock(i); focusBlock(Math.max(0, i - 1), 'end'); }
+  else if (e.key === 'ArrowUp' && ta.selectionStart === 0 && i > 0) { e.preventDefault(); focusBlock(i - 1, 'end'); }
+  else if (e.key === 'ArrowDown' && ta.selectionStart === ta.value.length && i < S.blocks.length - 1) { e.preventDefault(); focusBlock(i + 1, 0); }
+}
+function focusBlock(i, pos) { const ta = $(`#blocks .block[data-i="${i}"] textarea`); if (!ta) { selectBlock(i); return; } ta.focus(); if (pos === 'end') ta.setSelectionRange(ta.value.length, ta.value.length); else if (pos === 0) ta.setSelectionRange(0, 0); }
+function selectBlock(i) {
+  S.sel = i; $$('#blocks .block').forEach((b, k) => b.classList.toggle('sel', k === i));
+  S.editingStyle = (S.blocks[i] || {}).style || S.editingStyle; renderPalette(); renderStyleForm(); highlight(i, false); renderAssistBlock(); renderAssistUnknown(); alignPreview(i, false);
+  clearTimeout(selectBlock._t); selectBlock._t = setTimeout(() => { if (S.sel === i) { syncLock = 0; alignPreview(i, false); } }, 180);   // again after the browser has scrolled the text into view
+}
+function insertBlock(at, style, text = '') { S.blocks.splice(at, 0, newBlock(style, text)); S.sel = at; changed(); renderBlocks(); focusBlock(at); }
+function deleteBlock(i) { if (S.blocks.length === 1) { S.blocks[0].text = ''; } else S.blocks.splice(i, 1); S.sel = Math.min(S.sel, S.blocks.length - 1); changed(); renderBlocks(); }
+function moveBlock(i, d) { const j = i + d; if (j < 0 || j >= S.blocks.length) return; [S.blocks[i], S.blocks[j]] = [S.blocks[j], S.blocks[i]]; S.sel = j; changed(); renderBlocks(); }
+
+function updateChips(i) {
+  const b = S.blocks[i], host = $(`#blocks .block[data-i="${i}"] .chips`); if (!host) return;
+  ensureTranslated(b); host.innerHTML = '';
+  (b._unk || []).forEach(u => {
+    host.append(el('button', { class: 'chip', title: 'Not in the dictionary - click to add or get suggestions', onclick: () => { openAdd(u.word); } }, '⚠ ' + u.word));
+    if (u.type === 'word') host.append(el('button', { class: 'chip next', title: 'This word needs no sign - leave it out', onclick: () => skipWord(u.word) }, '∅ skip'));
+    const sim = similarEntries(u.word, S.dict, 1)[0];
+    if (sim) host.append(el('button', { class: 'chip sug', title: `${sim.why}: use ${sim.key}`, onclick: () => useExisting(u.word, sim) }, `→ ${sim.key}`));
+  });
+}
+
+/* ------------------------------------------------------ AI (from scratch) */
+const shareNew = () => $('#shareNew').checked;
+let sugTimer;
+function suggestForBlock() { clearTimeout(sugTimer); sugTimer = setTimeout(() => { renderAssistBlock(); renderAssistUnknown(); }, 350); }
+function advisor() { if (!S.advisor || S.advisor.dict !== S.dict) S.advisor = new DesignAdvisor(S.dict, S.codegen); return S.advisor; }
+const KIND = { same: 'same sign', doer: 'person + verb', opposite: 'mirror', arrow: 'arrow', shape: 'dot shape', repeat: 'repeat', join: 'joined signs', pattern: 'pattern', new: 'new pattern', ollama: 'Ollama' };
+function ideaRow(word, idea) {
+  return el('div', { class: 'idea' },
+    el('span', { class: 'g', title: 'How it looks in braille' }, idea.code),
+    el('span', {}, el('span', { class: 'a' }, idea.code), el('span', { class: 'kind ' + idea.kind }, KIND[idea.kind] || idea.kind)),
+    el('button', { class: 'sm primary', title: 'Add this sign to the dictionary for ' + word, onclick: () => addEntry(word, idea.code, shareNew()) }, 'Use'),
+    el('span', { class: 'w' }, idea.why));
+}
+function renderAssistBlock() {
+  const host = $('#aiBlock'); host.innerHTML = '';
+  const b = S.blocks[S.sel]; if (!b || !S.wordModel) return;
+  if (S.styleModel.ready()) {
+    const pred = S.styleModel.predict(b.text);
+    host.append(el('div', { class: 'note' }, 'Style suggestion (learned from your saved projects):'));
+    const row = el('div', { class: 'btnrow' });
+    pred.forEach(p => { const st = S.styles.find(s => s.id === p.style); if (st) row.append(el('button', { class: 'sm', onclick: () => applyStyle(st.id) }, `${st.name} ${Math.round(p.p * 100)}%`)); });
+    host.append(row);
+  } else host.append(el('div', { class: 'note' }, `Style learning: ${S.styleModel.n}/8 examples. Save a few projects and I will start suggesting styles.`));
+  const w = words(b.text), endsSpace = /\s$/.test(b.text);
+  const nxt = S.wordModel.next(endsSpace ? w[w.length - 1] : w[w.length - 2], endsSpace ? '' : w[w.length - 1], 6);
+  if (nxt.length) { host.append(el('div', { class: 'note' }, 'Next word:')); const row = el('div', { class: 'btnrow' }); nxt.forEach(x => row.append(el('button', { class: 'sm', onmousedown: e => e.preventDefault(), onclick: () => { const t = b.text; b.text = (endsSpace || !t ? t : t.replace(/\S+$/, '')) + x + ' '; changed(); renderBlocks(); focusBlock(S.sel, 'end'); } }, x))); host.append(row); }
+  host.append(el('div', { class: 'btnrow' }, el('button', { class: 'sm', onclick: () => askRewrite() }, '✨ Ask Ollama: reword using dictionary words')), el('div', { id: 'aiOut' }));
+}
+function renderAssistUnknown() {
+  const host = $('#aiUnknown'); if (!host || !S.dict) return; host.innerHTML = ''; const list = allUnknown(); $('#unkCount').textContent = list.length || '';
+  if (!list.length) { host.append(el('div', { class: 'note' }, 'Every word has a Global Dots sign. 👍')); return; }
+  const cur = new Set((((S.blocks[S.sel] || {})._unk) || []).map(u => u.word.toLowerCase()));
+  list.sort((a, b) => (cur.has(b.word.toLowerCase()) ? 1 : 0) - (cur.has(a.word.toLowerCase()) ? 1 : 0));
+  list.slice(0, 6).forEach(u => {
+    const it = el('div', { class: 'uitem' });
+    it.append(el('div', { class: 'top' }, el('b', {}, u.word), el('span', { class: 'note' }, u.type === 'punct' ? 'symbol' : 'paragraph ' + u.blocks.map(x => x + 1).join(', ')),
+      el('div', { class: 'spacer' }),
+      u.type === 'word' ? el('button', { class: 'sm', title: 'This word needs no sign - leave it out', onclick: () => skipWord(u.word) }, '∅ no sign needed') : '',
+      el('button', { class: 'sm', onclick: () => openAdd(u.word) }, '✎ my own sign'),
+      u.type === 'word' ? el('button', { class: 'sm', title: 'Ask the Ollama language model for picture ideas', onclick: () => askVisual(u, it) }, '✨ Ollama ideas') : ''));
+    if (u.type === 'word') {
+      const ideas = advisor().ideas(u.word, 8), more = ideas.length > 3;
+      const list3 = el('div', {}); ideas.slice(0, 3).forEach(i => list3.append(ideaRow(u.word, i))); it.append(list3);
+      if (more) { const b = el('button', { class: 'sm', onclick: () => { list3.innerHTML = ''; ideas.forEach(i => list3.append(ideaRow(u.word, i))); b.remove(); } }, `show ${ideas.length - 3} more ideas`); it.append(b); }
+    } else it.append(el('div', { class: 'note' }, 'Use “✎ my own sign” to choose the cell(s) for this punctuation mark.'));
+    host.append(it);
+  });
+  if (list.length > 6) host.append(el('div', { class: 'note' }, `+ ${list.length - 6} more words (shown when you work on their paragraph)`));
+}
+async function useExisting(word, sim) { await addEntry(word, sim.code, shareNew()); }
+
+/* ------------------------------------------------------------------ Ollama */
+async function ollamaCheck() {
+  try { const j = await API.json('/api/ollama/tags'); S.ollama.ok = true; S.ollama.models = (j.models || []).map(m => m.name); }
+  catch { S.ollama.ok = false; S.ollama.models = []; }
+  const st = $('#aiStatus');
+  if (!S.ollama.ok) st.textContent = 'Ollama not running (optional)';
+  else if (!S.settings.ollamaModel && S.ollama.models.length) { S.settings.ollamaModel = S.ollama.models[0]; st.textContent = 'Ollama ready · ' + S.settings.ollamaModel; }
+  else st.textContent = S.ollama.models.length ? 'Ollama ready · ' + S.settings.ollamaModel : 'Ollama has no models: run “ollama pull llama3.2”';
+}
+const SYSTEM = 'You assist a braille transcriber using "Global Dots", a braille code for sign-language-based publications. Each English word or phrase has one short sign made of ASCII-braille characters, designed as a tiny picture. Be brief and practical.';
+async function ollama(prompt) {
+  if (!S.ollama.ok) await ollamaCheck();
+  if (!S.ollama.ok || !S.settings.ollamaModel) throw new Error('Ollama is not available. Install and start Ollama, then choose a model in Settings.');
+  const r = await API.post('/api/ollama/generate', { model: S.settings.ollamaModel, system: SYSTEM, prompt, stream: false, options: { temperature: 0.4, num_predict: 400 } });
+  const j = await r.json(); if (j.error) throw new Error(j.error); return (j.response || '').trim();
+}
+function dictSample() { return [...S.dict.words.keys()].filter(k => /^[A-Z’ ]+$/.test(k)).join(', '); }
+async function askRewrite() {
+  const b = S.blocks[S.sel], out = $('#aiOut'); if (!b || !b.text.trim()) return;
+  out.textContent = 'Asking Ollama…';
+  try {
+    const t = await ollama(`Dictionary of available signs:\n${dictSample()}\n\nRewrite the sentence below so that, wherever possible, it uses words from the dictionary (same meaning, simple wording, keep names and numbers). Reply with ONLY the rewritten sentence.\n\nSentence: ${b.text}`);
+    out.innerHTML = ''; out.append(el('pre', {}, t), el('div', { class: 'btnrow' }, el('button', { class: 'sm primary', onclick: () => { b.text = t.replace(/\n+/g, ' '); changed(); renderBlocks(); out.textContent = 'Applied.'; } }, 'Replace paragraph text'), el('button', { class: 'sm', onclick: () => out.textContent = '' }, 'Dismiss')));
+  } catch (e) { out.textContent = '⚠ ' + e.message; }
+}
+async function askVisual(u, host) {
+  let box = $('.ai', host); if (!box) { box = el('div', { class: 'ai' }); host.append(box); } box.textContent = 'Asking Ollama for picture ideas…';
+  const A = advisor(), ctx = S.blocks[u.blocks[0]] ? S.blocks[u.blocks[0]].text : '';
+  await loadKb(false); const kbHits = KB.search(u.word + ' ' + ctx.slice(0, 120), 3);
+  const kbText = kbHits.length ? `\nTeam knowledge about Global Dots (follow it when relevant):\n${kbHits.map(h => '- ' + h.text.replace(/\s+/g, ' ').slice(0, 450)).join('\n')}\n` : '';
+  const near = similarEntries(u.word, S.dict, 4).map(s => s.key);
+  const ex = [...new Set([...near, 'GO', 'COME', 'FUTURE', 'PAST', 'PREACHER', 'IMPROVE', 'DECLINE', 'PEOPLE', 'KINGDOM', 'TRUE', 'EARTH', 'HEAVEN', 'LOVE', 'BOOK', 'ASSEMBLY HALL'])].filter(k => A.code(k)).slice(0, 18);
+  const prompt = `Global Dots signs are tiny pictures made of braille cells written with ASCII-braille characters. A cell has 6 dots: left column 1-2-3 (top to bottom), right column 4-5-6.\nWhat is known about this code:\n- ${A.knowledge().join('\n- ')}\n- '3' is a horizontal middle line, 'O' an arrowhead pointing right, '[' an arrowhead pointing left, 'L' a vertical bar on the left (a standing person), '=' a solid cell, '7' the lower four dots, 'G' the upper four dots.\nExisting signs: ${ex.map(k => k + ' = ' + A.code(k)).join('; ')}\n${kbText}\nThe word "${u.word}" needs a sign. Sentence: ${ctx}\nInvent 3 DIFFERENT sign codes that picture the meaning with the same visual logic (arrows, mirror images, repeated persons, combining existing signs). Use 2 to 7 characters of ASCII braille, no spaces, and never reuse an existing code.\nAnswer with exactly 3 lines, each: CODE | what the picture shows (max 12 words)`;
+  try {
+    const t = await ollama(prompt), found = [];
+    for (const line of t.split(/\r?\n/)) {
+      const m = /^\s*(?:[-*•]|\d+[.)])?\s*[`"']?(\S{2,8}?)[`"']?\s*\|\s*(.+?)\s*$/.exec(line); if (!m) continue;
+      const code = m[1]; if ([...code].every(c => c !== ' ' && ABRAILLE[c]) && !S.dict.codes.has(code) && !found.some(f => f.code === code)) found.push({ code, kind: 'ollama', why: m[2], score: 0 });
+    }
+    box.innerHTML = '';
+    if (found.length) found.forEach(f => box.append(ideaRow(u.word, f))); else box.append(el('pre', {}, t));
+  } catch (e) { box.textContent = '⚠ ' + e.message; }
+}
+
+/* ----------------------------------------------------------- add symbol */
+function openAdd(word = '') {
+  $('#symWord').value = word; $('#symCode').value = ''; $('#symShared').checked = shareNew(); refreshSym();
+  dialog('#dlgSymbol').then(async v => { if (v === 'ok') { const w = $('#symWord').value.trim(), c = $('#symCode').value.trim(); if (w && c) await addEntry(w, c, $('#symShared').checked); } });
+}
+function refreshSym() {
+  const w = $('#symWord').value.trim(), c = $('#symCode').value.trim();
+  $('#symPreview').textContent = c;
+  const used = S.dict.codes.get(c); $('#symWarn').textContent = used && used !== w.toUpperCase() ? `⚠ This code is already used by ${used}.` : (S.dict.words.has(normKey(w)) ? '⚠ This word already has a sign; adding replaces it.' : '');
+  const host = $('#symCands'); host.innerHTML = '';
+  if (!w) return;
+  advisor().ideas(w, 8).forEach(cd => host.append(el('button', { type: 'button', title: cd.why, onclick: () => { $('#symCode').value = cd.code; refreshSym(); } }, el('span', {}, cd.code), el('span', {}, cd.code), el('small', {}, cd.why))));
+}
+
+/* ----------------------------------------------------------- style form */
+function renderStyleForm() {
+  const st = getStyle(S.editingStyle), f = $('#styleForm'); f.innerHTML = '';
+  $('#editingName').textContent = '— ' + st.name;
+  const num = (label, obj, key, min = 0, max = 34) => [el('span', {}, label), el('input', { type: 'number', min, max, value: obj[key], oninput: e => { obj[key] = Math.max(min, Math.min(max, +e.target.value || 0)); styleChanged(); } })];
+  const chk = (label, obj, key) => el('label', {}, el('span', { class: 'full' }, el('input', { type: 'checkbox', checked: !!obj[key], onchange: e => { obj[key] = e.target.checked; styleChanged(); } }), ' ' + label));
+  const deco = (title, d) => [el('div', { class: 'sub' }, title),
+    chk('Draw a line', d, 'on'),
+    el('span', {}, 'Characters'), el('input', { type: 'text', class: 'mono', value: d.pattern, oninput: e => { d.pattern = e.target.value || '-'; styleChanged(); } }),
+    ...num('Starts at cell', d, 'indent'), ...num('Length (0 = to edge)', d, 'width')];
+  f.append(
+    el('span', {}, 'Name'), el('input', { type: 'text', value: st.name, oninput: e => { st.name = e.target.value; styleChanged(true); } }),
+    ...(st.pageBreak ? [el('div', { class: 'full note' }, 'Starts a new page at this point.')] : [
+      ...num('1st line starts at cell', st, 'indent1'), ...num('Runover starts at cell', st, 'indent2'),
+      el('span', {}, 'Alignment'), el('select', { onchange: e => { st.align = e.target.value; styleChanged(); } }, el('option', { value: 'left', selected: st.align === 'left' }, 'Left (use indents)'), el('option', { value: 'center', selected: st.align === 'center' }, 'Centered')),
+      chk('Blank line before', st, 'blankBefore'), chk('Blank line after', st, 'blankAfter'),
+      ...deco('Line before the text', st.lineBefore), ...deco('Line after the text', st.lineAfter),
+      chk('Box style: lines only before the first and after the last of consecutive box paragraphs', st, 'box'),
+      chk('Attach to the paragraph above: no blank line between (e.g. Dependent Thought)', st, 'attach'),
+      chk('Keep together on one page', st, 'keepTogether'), chk('Start a new page before', st, 'pageBreakBefore'), chk('Start a new page after', st, 'pageBreakAfter')]),
+    el('div', { class: 'row' },
+      el('button', { class: 'sm', onclick: () => { const d = DEFAULT_STYLES.find(x => x.id === st.id); if (d) { Object.assign(st, cloneStyles([d])[0]); styleChanged(true); renderStyleForm(); } else toast('Custom styles have no factory settings.'); } }, 'Reset'),
+      el('button', { class: 'sm', onclick: () => { const c = cloneStyles([st])[0]; c.id = 'c' + Date.now().toString(36); c.name = st.name + ' copy'; c.builtin = false; S.styles.push(c); S.editingStyle = c.id; styleChanged(true); renderPalette(); renderStyleForm(); renderBlocks(); } }, 'Duplicate'),
+      !st.builtin ? el('button', { class: 'sm', onclick: () => { if (S.blocks.some(b => b.style === st.id)) return toast('Style is in use.'); S.styles = S.styles.filter(s => s !== st); S.editingStyle = S.styles[0].id; styleChanged(true); renderPalette(); renderStyleForm(); } }, 'Delete') : ''));
+  const p = $('#pageForm'); p.innerHTML = '';
+  const pchk = (label, key) => el('label', {}, el('span', { class: 'full' }, el('input', { type: 'checkbox', checked: S.page[key], onchange: e => { S.page[key] = e.target.checked; changed(); } }), ' ' + label));
+  p.append(pchk('Blank line between lines (double spacing)', 'doubleSpace'), pchk('Braille page number on the last line', 'pageNumber'),
+    el('span', {}, 'Cells per line'), el('input', { type: 'number', min: 10, max: 60, value: S.page.cols, oninput: e => { S.page.cols = +e.target.value || 34; changed(); } }),
+    el('span', {}, 'Lines per page'), el('input', { type: 'number', min: 5, max: 60, value: S.page.rows, oninput: e => { S.page.rows = +e.target.value || 27; changed(); } }),
+    el('span', {}, 'First page number'), el('input', { type: 'number', min: 1, max: 999, value: S.page.firstPageNumber, oninput: e => { S.page.firstPageNumber = +e.target.value || 1; changed(); } }));
+}
+function styleChanged(rebuildBlocks) { S.blocks.forEach(b => b._v = null); changed(); if (rebuildBlocks) { renderBlocks(); renderPalette(); } }
+
+/* ---------------------------------------------------------------- dictionary */
+function renderDict() {
+  const q = $('#dictSearch').value.trim().toLowerCase(), host = $('#dictList'); host.innerHTML = '';
+  const items = [...S.dict.words.entries()].filter(([k, c]) => !q || k.toLowerCase().includes(q) || c.toLowerCase().includes(q)).sort((a, b) => a[0].localeCompare(b[0])).slice(0, 400);
+  items.forEach(([k, c]) => { if (!c) c = '(skipped)'; const src = S.dict.sources.get(k); host.append(el('div', { class: 'e' + (src !== 'base' ? ' custom' : '') }, el('span', { class: 'w' }, k.toLowerCase()), el('span', { class: 'b' }, c.replace(/ /g, ' ')), el('span', { class: 'a' }, c.replace(/ /g, ' ')))); });
+  if (!items.length) host.append(el('div', { class: 'note' }, 'No match. Use “+ Add new word / symbol”.'));
+}
+
+/* ------------------------------------------------------------------ project */
+let saveTimer;
+/* settings shared by all projects: once saved (button "Save these settings for all projects"), every later change is kept for every project */
+let globalSig = '', globalTimer;
+const settingsSig = () => JSON.stringify([S.styles, { ...S.page, firstPageNumber: 0 }]);
+async function saveGlobalNow() { S.defaultStyles = cloneStyles(S.styles); S.globalPage = { ...S.page, firstPageNumber: 1 }; globalSig = settingsSig(); await API.post('/api/styles', { styles: S.defaultStyles, page: S.globalPage }); updateAllState(); }
+function maybeSaveGlobal() { if (!S.linked || settingsSig() === globalSig) return; clearTimeout(globalTimer); globalTimer = setTimeout(() => saveGlobalNow().catch(() => { }), 500); }
+function updateAllState() { const e = $('#allState'); if (e) e.textContent = S.linked ? '✓ Shared by all projects. Any change you make here is saved for every project.' : 'These settings belong to this project only, until you save them for all projects.'; }
+function changed(typing) {
+  maybeSaveGlobal();
+  S.dirty = true; $('#saveState').textContent = '● unsaved';
+  clearTimeout(changed._t);
+  const go = () => { renderPreview(); renderAssistUnknown(); alignPreview(S.sel, !!typing); };
+  if (typing) changed._t = setTimeout(go, 60); else go();
+  scheduleSave();
+}
+function refreshAll() { renderPalette(); renderStyleForm(); renderBlocks(); renderPreview(); renderAssistBlock(); renderAssistUnknown(); renderDict(); }
+function scheduleSave() { clearTimeout(saveTimer); if (S.name) saveTimer = setTimeout(() => saveProject(true), 1800); }
+function projectData() { return { version: 1, name: S.name, modified: new Date().toISOString(), blocks: S.blocks.map(({ id, style, text }) => ({ id, style, text })), styles: S.styles, page: S.page, projectRules: S.projectRules }; }
+function sourceText() { return S.blocks.map(b => `{${getStyle(b.style).name}} ${b.text}`).join('\r\n') + '\r\n'; }
+async function trainModel() {
+  S.styleModel.setProject(S.name, S.blocks.map(b => ({ text: b.text, style: b.style })));
+  S.wordModel.rebuild([...S.dict.words.keys()]);
+  try { await API.post('/api/model', S.styleModel.toJSON()); } catch { }
+}
+async function ensureName() {
+  if (S.name) return true;
+  $('#nameInput').value = ''; const v = await dialog('#dlgName'); const n = $('#nameInput').value.trim();
+  if (v !== 'ok' || !n) return false; setName(n); return true;
+}
+function setName(n) { S.name = n.replace(/[\\/:*?"<>|]/g, '_').trim(); $('#projName').textContent = S.name || 'Untitled project'; document.title = (S.name ? S.name + ' – ' : '') + 'Global Dots Editor'; }
+async function saveProject(quiet) {
+  if (!(await ensureName())) return false;
+  try { await API.post('/api/project?name=' + encodeURIComponent(S.name), projectData()); await trainModel(); S.dirty = false; $('#saveState').textContent = '✓ saved ' + new Date().toLocaleTimeString(); if (!quiet) toast('Project saved'); return true; }
+  catch (e) { $('#saveState').textContent = '⚠ not saved'; message('Could not save', e.message); return false; }
+}
+async function newProject() {
+  if (S.dirty && S.name && !(await saveProject(true))) return;
+  if (S.dirty && !S.name && !(await message('Discard changes?', 'The current project has no name and has unsaved changes.', [['Cancel', 'cancel'], ['Discard', 'ok', true]]) === 'ok')) return;
+  S.name = ''; S.blocks = [newBlock('title'), newBlock('paragraph')]; S.styles = (S.defaultStyles ? cloneStyles(S.defaultStyles) : cloneStyles(DEFAULT_STYLES)); migrateStyles(S.styles); S.page = { ...DEFAULT_PAGE, ...(S.linked && S.globalPage ? S.globalPage : {}), firstPageNumber: 1 }; S.projectRules = ''; S.sel = 0; S.editingStyle = 'main'; S.dirty = false;
+  setName(''); $('#saveState').textContent = ''; rebuildDict(); refreshAll(); focusBlock(0);
+}
+async function openProject() {
+  let list = []; try { list = await API.json('/api/projects'); } catch (e) { return message('Error', e.message); }
+  const host = $('#openList'); host.innerHTML = ''; list.sort((a, b) => b.modified.localeCompare(a.modified));
+  if (!list.length) host.append(el('div', { class: 'note' }, 'No saved projects yet.'));
+  list.forEach(p => host.append(el('div', { class: 'li', onclick: async () => { $('#dlgOpen').close('cancel'); await loadProject(p.name); } }, el('b', {}, p.name), p.hasBrl ? '✓ .brl' : '', el('small', {}, new Date(p.modified).toLocaleString()))));
+  dialog('#dlgOpen');
+}
+async function loadProject(name) {
+  if (S.dirty && S.name) await saveProject(true);
+  try {
+    const j = await API.json('/api/project?name=' + encodeURIComponent(name));
+    S.blocks = j.blocks.map(b => ({ id: S.nextId++, style: b.style, text: b.text })); if (!S.blocks.length) S.blocks = [newBlock()];
+    S.styles = S.linked && S.defaultStyles ? cloneStyles(S.defaultStyles) : (j.styles && j.styles.length ? j.styles : cloneStyles(DEFAULT_STYLES));
+    DEFAULT_STYLES.forEach(d => { if (!S.styles.some(s => s.id === d.id)) S.styles.push(cloneStyles([d])[0]); }); migrateStyles(S.styles);
+    S.page = { ...DEFAULT_PAGE, ...(S.linked && S.globalPage ? S.globalPage : (j.page || {})), firstPageNumber: (j.page || {}).firstPageNumber || 1 }; S.projectRules = j.projectRules || ''; S.sel = 0; S.dirty = false;
+    setName(name); $('#saveState').textContent = '✓ opened'; rebuildDict(); S.editingStyle = S.blocks[0].style; refreshAll(); toast('Opened ' + name);
+  } catch (e) { message('Could not open', e.message); }
+}
+function importText() {
+  const inp = el('input', { type: 'file', accept: '.txt,.text', onchange: async () => {
+    const f = inp.files[0]; if (!f) return; const t = await f.text(); const byName = Object.fromEntries(S.styles.map(s => [s.name.toLowerCase(), s.id]));
+    const nb = t.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => { const m = /^\{([^}]+)\}\s*(.*)$/.exec(l); return m && byName[m[1].toLowerCase()] ? newBlock(byName[m[1].toLowerCase()], m[2]) : newBlock('paragraph', m ? m[2] : l); });
+    if (!nb.length) return; if (!S.name && S.blocks.length === 2 && !S.blocks.some(b => b.text)) S.blocks = []; S.blocks.push(...nb); S.sel = 0; changed(); renderBlocks(); toast(`Imported ${nb.length} blocks`);
+  } }); inp.click();
+}
+async function exportBrl() {
+  if (!(await ensureName())) return;
+  relayout(); const unk = allUnknown();
+  if (unk.length) { const r = await message('Words without a sign', `These words are not in the dictionary and will appear as [WORD] in the .brl:\n\n${unk.map(u => '• ' + u.word).join('\n')}\n\nExport anyway?`, [['Go back', 'cancel'], ['Export anyway', 'ok', true]]); if (r !== 'ok') return; }
+  const brl = buildBrl(S.layout, S.page);
+  try {
+    await saveProject(true);
+    const r = await (await API.post('/api/export?name=' + encodeURIComponent(S.name), { brl, source: sourceText() })).json();
+    const remote = S.settings.shared && !S.settings.isLocal, info = `Saved in:\n${r.folder}\n\n• ${S.name}.brl  (${S.layout.pages.length} page${S.layout.pages.length > 1 ? 's' : ''}, ready for the embosser)\n• ${S.name}.txt  (source document)\n• project.json  (to keep editing later)`;
+    const a = remote ? await message('Project finished', info + '\n\nYou can also download the files to your own PC.', [['Close', 'close'], ['Download .txt', 'txt'], ['Download .brl', 'brl', true]])
+      : await message('Project finished', info, [['Close', 'close'], ['Open folder', 'open', true]]);
+    if (a === 'open') API.post('/api/open-folder?name=' + encodeURIComponent(S.name), {});
+    if ((a === 'brl' || a === 'txt') && FOLDER) Local.download(S.name, a).catch(e => message('Download failed', e.message));
+    else if (a === 'brl' || a === 'txt') location.href = `/api/download?kind=${a}&name=${encodeURIComponent(S.name)}&u=${encodeURIComponent(GD_USER)}`;
+  } catch (e) { message('Export failed', e.message); }
+}
+
+/* ----------------------------------------------------------------- settings */
+async function openSettings() {
+  const s = await API.json('/api/settings'); S.settings = { ...S.settings, ...s }; await ollamaCheck();
+  $('#setDir').value = s.projectsDir; $('#setUrl').value = s.ollamaUrl; $('#setRules').value = ''; $('#setStyleDefault').checked = false;
+  const m = $('#setModel'); m.innerHTML = ''; if (!S.ollama.models.length) m.append(el('option', { value: '' }, '(no models found)'));
+  S.ollama.models.forEach(n => m.append(el('option', { value: n, selected: n === S.settings.ollamaModel }, n)));
+  $('#setOllama').textContent = S.ollama.ok ? 'Ollama is running.' : 'Ollama is not running (the built-in offline AI still works).';
+  const lock = S.settings.shared && !S.settings.isLocal && !S.settings.folderMode;   // team server: server settings are changed on the server PC only
+  ['#setDir', '#setUrl', '#setModel'].forEach(s => $(s).disabled = lock); if (S.settings.folderMode) $('#setDir').disabled = true;
+  $('#setOllama').textContent += (S.settings.folderMode ? `  Shared folder: ${S.settings.machine}. Your projects: ${S.settings.userFolder}. (Ollama here means the one on YOUR PC.)` : S.settings.shared ? `  Team server: ${S.settings.machine}. Your projects: ${S.settings.userFolder}` : '') + (lock ? '  (Folder and Ollama settings are changed on the server PC.)' : '');
+  const v = await dialog('#dlgSettings'); if (v !== 'ok') return;
+  if (!lock) { await API.post('/api/settings', { projectsDir: S.settings.folderMode ? undefined : $('#setDir').value, ollamaUrl: $('#setUrl').value, ollamaModel: $('#setModel').value }); S.settings.ollamaModel = $('#setModel').value; S.settings.projectsDir = $('#setDir').value; }
+  const f = $('#setRules').files[0]; if (f) { S.baseRules = await f.text(); await API.post('/api/rules', S.baseRules); rebuildDict(); refreshAll(); toast('Dictionary replaced'); }
+  if ($('#setStyleDefault').checked) { S.linked = true; await saveGlobalNow(); toast('Settings saved for all projects'); }
+  ollamaCheck();
+}
+
+/* ------------------------------------------------------------ team: user name */
+async function askUser() {
+  $('#userInput').value = GD_USER; await dialog('#dlgUser');
+  const n = $('#userInput').value.trim().replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '');
+  if (n) { GD_USER = n; try { localStorage.setItem('gdUser', n); } catch { } }
+}
+function showUser(name) { const b = $('#userTag'); b.hidden = false; b.textContent = '👤 ' + (name || GD_USER); b.style.display = ''; }
+$('#userTag').onclick = async () => {
+  if (!S.settings.shared) return;
+  if (S.dirty && S.name) await saveProject(true);
+  const old = GD_USER; await askUser(); if (GD_USER === old) return;
+  showUser(); await newProject(); toast('Switched to ' + GD_USER);
+};
+/* pick up signs that colleagues added to the shared dictionary */
+async function refreshShared() {
+  try {
+    const t = await API.text('/api/custom'); if (t === S.sharedRules) return;
+    S.sharedRules = t; rebuildDict(); refreshAll(); setStatus('Shared dictionary updated by a colleague');
+  } catch { }
+}
+window.addEventListener('focus', refreshShared); setInterval(refreshShared, 60000);
+
+/* ------------------------------------------------------------ knowledge base + Ask */
+let kbStamp = 0;
+async function loadKb(force) {
+  if (!force && KB.loaded && Date.now() - kbStamp < 30000) return;
+  try { await KB.load(); kbStamp = Date.now(); } catch { }
+}
+const fmtSize = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+async function renderKb(reload) {
+  if (reload) await loadKb(true); else await loadKb(false);
+  const host = $('#kbList'); host.innerHTML = ''; $('#kbCount').textContent = KB.docs.length;
+  if (!KB.docs.length) host.append(el('div', { class: 'note' }, 'No documents yet. Add the Global Dots rules, examples and guidelines the AI should know.'));
+  KB.docs.forEach(d => {
+    const pre = el('pre', { hidden: true }, d.text.length > 20000 ? d.text.slice(0, 20000) + '\n…' : d.text);
+    host.append(el('div', { class: 'kbdoc' }, el('b', {}, d.name), el('small', {}, `${fmtSize(d.size)} · ${new Date(d.modified).toLocaleDateString()}`),
+      el('button', { class: 'sm', onclick: () => { pre.hidden = !pre.hidden; } }, 'View'),
+      el('button', { class: 'sm', onclick: async () => { if (await message('Delete document?', `“${d.name}” will be removed from the team knowledge.\n(A copy is kept in data\\knowledge\\_deleted on the server.)`, [['Cancel', 'cancel'], ['Delete', 'ok', true]]) === 'ok') { await API.post('/api/knowledge/delete?name=' + encodeURIComponent(d.name), {}); renderKb(true); } } }, '✕'), pre));
+  });
+}
+async function kbUpload(name, body) { await API.req('/api/knowledge/upload?name=' + encodeURIComponent(name), { method: 'POST', headers: { 'X-GD-Client': '1' }, body }); }
+$('#bKbFile').onclick = () => {
+  const inp = el('input', { type: 'file', multiple: true, accept: '.txt,.md,.csv,.json,.docx', onchange: async () => {
+    let n = 0; for (const f of inp.files) { try { await kbUpload(f.name, f); n++; } catch (e) { await message('Could not add ' + f.name, e.message); } }
+    if (n) { toast(`${n} document${n > 1 ? 's' : ''} added to the knowledge`); renderKb(true); }
+  } }); inp.click();
+};
+$('#bKbNote').onclick = async () => {
+  $('#noteTitle').value = ''; $('#noteText').value = ''; const v = await dialog('#dlgNote');
+  const t = $('#noteTitle').value.trim().replace(/[\\/:*?"<>|]/g, '_'), x = $('#noteText').value.trim(); if (v !== 'ok' || !t || !x) return;
+  try { await kbUpload(t + '.txt', new Blob([x], { type: 'text/plain;charset=utf-8' })); toast('Note added'); renderKb(true); } catch (e) { message('Could not save', e.message); }
+};
+async function askKb() {
+  const qv = $('#askQ').value.trim(); if (!qv) return;
+  const out = $('#askOut'), st = $('#askState'); out.innerHTML = ''; st.textContent = 'Searching…';
+  await loadKb(true);
+  const hits = KB.search(qv, 5), dh = KB.dictHits(qv, S.dict);
+  if (dh.length) out.append(el('div', { class: 'item' }, el('b', {}, 'In the dictionary'), ...dh.map(d => el('div', {}, el('span', { class: 'code' }, d.code), ' ', el('span', { class: 'ascii' }, d.code), '  ', d.word))));
+  const ans = el('div', { class: 'item kbans', hidden: true }); out.append(ans);
+  if (!hits.length && !dh.length) out.append(el('div', { class: 'note' }, KB.docs.length ? 'Nothing found in the knowledge. Try other words.' : 'The knowledge is empty. Add documents below first.'));
+  hits.forEach((h, i) => out.append(el('div', { class: 'item' }, el('small', {}, `[${i + 1}] ${h.doc}`), el('div', { class: 'kbtext' }, KB.mark(h.text, h.qt)))));
+  st.textContent = hits.length ? `${hits.length} passage${hits.length > 1 ? 's' : ''} found` : '';
+  if (hits.length && S.ollama.ok && S.settings.ollamaModel) {
+    ans.hidden = false; ans.textContent = 'Asking Ollama to write an answer from these passages…'; st.textContent += ' · asking Ollama…';
+    try { const t = await ollama(KB.prompt(qv, hits, dh)); ans.innerHTML = ''; ans.append(el('b', {}, '💡 Answer (from the sources below)'), el('pre', {}, t)); st.textContent = `${hits.length} passages · answer by Ollama`; }
+    catch (e) { ans.textContent = '⚠ ' + e.message; st.textContent = ''; }
+  } else if (hits.length) { st.textContent += ' · start Ollama to get a written answer'; }
+}
+$('#bAsk').onclick = askKb;
+$('#askQ').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || !e.shiftKey)) { e.preventDefault(); askKb(); } });
+
+/* --------------------------------------------------------------------- boot */
+async function boot() {
+  try {
+    const [rules, custom, styles, model, settings] = await Promise.all([API.text('/api/rules'), API.text('/api/custom'), API.json('/api/styles'), API.json('/api/model'), API.json('/api/settings')]);
+    S.baseRules = rules; S.sharedRules = custom; S.settings = settings; if (styles) { const arr = Array.isArray(styles) ? styles : styles.styles; if (arr && arr.length) { S.defaultStyles = arr; S.linked = true; S.globalPage = Array.isArray(styles) ? null : styles.page; } }
+    S.styleModel = new StyleModel(model || {});
+  } catch (e) { setStatus('Could not load data: ' + e.message); showOffline(e); return; }
+  if (S.settings.shared) { while (!GD_USER) await askUser(); showUser(); } else if (S.settings.perUser === 'true') showUser(S.settings.user);
+  S.styles = S.defaultStyles ? cloneStyles(S.defaultStyles) : cloneStyles(DEFAULT_STYLES);
+  DEFAULT_STYLES.forEach(d => { if (!S.styles.some(s => s.id === d.id)) S.styles.push(cloneStyles([d])[0]); }); migrateStyles(S.styles);
+  if (S.linked && S.globalPage) S.page = { ...DEFAULT_PAGE, ...S.globalPage, firstPageNumber: 1 };
+  globalSig = settingsSig(); updateAllState();
+  S.blocks = [newBlock('title'), newBlock('paragraph')];
+  rebuildDict(); refreshAll(); focusBlock(0);
+  const n = [...S.dict.words.keys()].length; setStatus(`Dictionary loaded: ${n} words/signs`);
+  ollamaCheck();
+}
+
+function togglePanel(show) {
+  const c = $('#cols'); const on = show === undefined ? c.classList.contains('noleft') : show;
+  c.classList.toggle('noleft', !on); $('#bPanel').classList.toggle('primary', on);
+  try { localStorage.setItem('gdPanel', on ? '1' : '0'); } catch { }
+  renderedPages = []; renderPreview(); $$('#blocks textarea').forEach(autosize);
+}
+$('#bPanel').onclick = () => togglePanel();
+$('#bSaveAll').onclick = async () => { S.linked = true; try { await saveGlobalNow(); toast('Settings saved for all projects'); } catch (e) { message('Could not save', e.message); } };
+try { if (localStorage.getItem('gdPanel') === '1') $('#cols').classList.remove('noleft'), $('#bPanel').classList.add('primary'); } catch { }
+$('#bNew').onclick = newProject; $('#bOpen').onclick = openProject; $('#bSave').onclick = () => saveProject(false);
+$('#bImport').onclick = importText; $('#bExport').onclick = exportBrl; $('#bSettings').onclick = openSettings;
+$('#bExit').onclick = async () => { if (S.dirty && S.name) await saveProject(true);
+  if (S.settings.shared) { document.body.innerHTML = '<p style="padding:30px;font:16px system-ui">Your work is saved. You can close this tab. (The team server keeps running for everybody else.)</p>'; return; }
+  try { await API.post('/api/quit', {}); } catch { } document.body.innerHTML = '<p style="padding:30px;font:16px system-ui">Global Dots Editor has stopped. You can close this tab.</p>'; };
+$('#projName').onclick = async () => { $('#nameInput').value = S.name; const v = await dialog('#dlgName'); const n = $('#nameInput').value.trim(); if (v === 'ok' && n) { setName(n); changed(); saveProject(true); } };
+$('#bAddBlock').onclick = () => insertBlock(S.blocks.length, (S.blocks[S.sel] || {}).style || 'paragraph');
+$('#bAddSymbol').onclick = () => openAdd('');
+$('#dictSearch').oninput = renderDict;
+$('#symWord').oninput = refreshSym; $('#symCode').oninput = refreshSym;
+$$('.tabs button').forEach(b => b.onclick = () => { $$('.tabs button').forEach(x => x.classList.toggle('on', x === b)); $$('.tab').forEach(t => t.classList.toggle('on', t.id === 'tab-' + b.dataset.tab)); if (b.dataset.tab === 'assist') { ollamaCheck(); renderAssistBlock(); renderAssistUnknown(); } if (b.dataset.tab === 'dict') renderDict(); if (b.dataset.tab === 'ask') renderKb(true); });
+$$('#viewSeg button').forEach(b => b.onclick = () => { S.view = b.dataset.v; $$('#viewSeg button').forEach(x => x.classList.toggle('on', x === b)); renderedPages = []; renderPreview(); });
+try { S.guides = localStorage.getItem('gdGuides') !== '0'; } catch { S.guides = true; }
+$('#bGuides').classList.toggle('on', S.guides);
+$('#bGuides').onclick = () => { S.guides = !S.guides; $('#bGuides').classList.toggle('on', S.guides); try { localStorage.setItem('gdGuides', S.guides ? '1' : '0'); } catch { } $('#pages').classList.toggle('guides', S.guides); };
+$('#zIn').onclick = () => { S.fs = Math.min(40, S.fs + 2); renderPreview(); }; $('#zOut').onclick = () => { S.fs = Math.max(8, S.fs - 2); renderPreview(); };
+/* Automatic two-way sync: the braille rows of the paragraph you are in stay level with that paragraph,
+   while you type, move the cursor, or scroll either window. */
+let syncLock = 0, rafE = 0, rafP = 0;
+function alignPreview(i, typing) {
+  const rows = $$(`#pages .row[data-b="${i}"]`), blk = $(`#blocks .block[data-i="${i}"]`); if (!rows.length || !blk) return;
+  const ed = $('#blocks').getBoundingClientRect(), pv = $('#pages'), pr = pv.getBoundingClientRect(), b = blk.getBoundingClientRect();
+  const target = typing ? rows[rows.length - 1] : rows[0];
+  let off = (typing ? b.bottom - 34 : b.top + 6) - ed.top;                 // where the paragraph sits in the text window
+  off = Math.max(24, Math.min(off, Math.min(ed.height, pr.height) - 60));
+  const delta = target.getBoundingClientRect().top - pr.top - off;
+  if (Math.abs(delta) > 2) { syncLock = performance.now() + 250; pv.scrollTop += delta; }
+}
+$('#blocks').addEventListener('scroll', () => {
+  if (performance.now() < syncLock) return; cancelAnimationFrame(rafE);
+  rafE = requestAnimationFrame(() => { const ed = $('#blocks').getBoundingClientRect(); const bl = $$('#blocks .block').find(x => x.getBoundingClientRect().bottom > ed.top + 30); if (bl) alignPreview(+bl.dataset.i, false); });
+});
+$('#pages').addEventListener('scroll', () => {
+  if (performance.now() < syncLock) return; cancelAnimationFrame(rafP);
+  rafP = requestAnimationFrame(() => {
+    const pv = $('#pages'), pr = pv.getBoundingClientRect(); const row = $$('#pages .row[data-b]').find(r => +r.dataset.b >= 0 && r.getBoundingClientRect().top >= pr.top + 20); if (!row) return;
+    const blk = $(`#blocks .block[data-i="${row.dataset.b}"]`); if (!blk) return; const ed = $('#blocks'), er = ed.getBoundingClientRect();
+    const off = Math.max(24, row.getBoundingClientRect().top - pr.top), delta = blk.getBoundingClientRect().top - er.top - off;
+    if (Math.abs(delta) > 2) { syncLock = performance.now() + 250; ed.scrollTop += delta; }
+  });
+});
+window.addEventListener('resize', () => alignPreview(S.sel, false));
+$('#bDock').onclick = () => { const d = $('#aiDock'); d.classList.toggle('collapsed'); $('#bDock').textContent = d.classList.contains('collapsed') ? '▴' : '▾'; };
+$('#bLearned').onclick = () => {
+  const l = $('#aiLearned'); l.hidden = !l.hidden; if (l.hidden) return; l.innerHTML = '';
+  l.append(el('b', {}, 'How the AI understands your signs (learned from the dictionary)'), el('ul', {}, advisor().knowledge().map(t => el('li', {}, t))),
+    el('div', { class: 'note' }, 'Ideas are built from these rules and from the real dots of each character (mirror image, arrows, repeated persons, joined signs). You always choose.'));
+};
+$('#pages').addEventListener('click', e => { const r = e.target.closest('.row'); if (!r) return; const b = +r.dataset.b; if (b >= 0) { selectBlock(b); focusBlock(b); } });
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey && /^[1-9]$/.test(e.key)) { const st = S.styles[+e.key - 1]; if (st) { e.preventDefault(); applyStyle(st.id); } }
+  else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(false); }
+  else if (e.ctrlKey && e.key.toLowerCase() === 'e') { e.preventDefault(); exportBrl(); }
+});
+window.addEventListener('beforeunload', e => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
+(async () => { FOLDER = !(await probeServer()); if (FOLDER) await connectFolder(); boot(); })();

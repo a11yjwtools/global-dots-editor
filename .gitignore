@@ -1,0 +1,5 @@
+# The repository holds only the PROGRAM. Dictionary, font, knowledge and projects live in the shared folder.
+GlobalDotsEditor/data/
+GlobalDotsEditor/Projects/
+GlobalDotsEditor/app/fonts/*.ttf
+*.brl
