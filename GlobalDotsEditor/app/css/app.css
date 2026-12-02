@@ -40,8 +40,11 @@ input[type=text], input[type=number], input[type=search], select, textarea { bac
 /* Write: big text pane | draggable splitter | preview */
 #cols.write { grid-template-columns: minmax(280px, var(--editorW, 62%)) 10px minmax(0, 1fr); }
 #cols.write #left { display: none; }
-#cols.write.nopreview { grid-template-columns: minmax(0, 1fr); }
-#cols.write.nopreview #preview, #cols.write.nopreview #splitter { display: none; }
+#cols.write.nopreview, #cols.write.popped { grid-template-columns: minmax(0, 1fr); }
+#cols.write.nopreview #preview, #cols.write.nopreview #splitter, #cols.write.popped #preview, #cols.write.popped #splitter { display: none; }
+#bPreviewToggle[hidden] { display: none; }
+#bPopOut.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.popwin { overflow: hidden; }
 /* every other tab: one full-width panel */
 #cols.other { grid-template-columns: minmax(0, 1fr); }
 #cols.other #editor, #cols.other #preview, #cols.other #splitter { display: none; }
