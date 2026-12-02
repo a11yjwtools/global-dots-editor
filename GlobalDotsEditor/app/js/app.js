@@ -573,34 +573,50 @@ async function boot() {
   rebuildDict(); refreshAll(); focusBlock(0);
   const n = [...S.dict.words.keys()].length; setStatus(`Dictionary loaded: ${n} words/signs (${S.rulesSource})` + (FOLDER ? ` · folder: ${S.settings.machine}` : ''));
   if (FOLDER && !S.baseRules.trim()) offerRulesImport();
-  ensureFont();
+  ensureFont(); renderGeneral(); PV.armed = true;
   ollamaCheck();
 }
 
-/* ---- main tabs: Write (big text + preview) | Styles & page | AI suggestions | Dictionary | Ask / Knowledge ---- */
-function relayoutWrite() { renderedPages = []; renderPreview(); $$('#blocks textarea').forEach(autosize); }
-function showMain(name, focusTab) {
-  S.main = name; const write = name === 'write', c = $('#cols');
-  c.classList.toggle('write', write); c.classList.toggle('other', !write);
-  $$('#mainTabs button').forEach(x => { const on = x.dataset.main === name; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; if (on && focusTab) x.focus(); });
-  $$('#left .tab').forEach(t => t.classList.toggle('on', t.id === 'tab-' + name));
-  if (write) { relayoutWrite(); focusBlock(S.sel); return; }
-  if (name === 'ai') { ollamaCheck(); renderAssistBlock(); renderAssistUnknown(); }
+/* ---- Options window: Styles & page | Dictionary | Ask / Knowledge | project & program actions ---- */
+function showOpt(name) {
+  S.opt = name;
+  $$('#optNav button').forEach(x => { const on = x.dataset.opt === name; x.classList.toggle('on', on); x.setAttribute('aria-current', on ? 'page' : 'false'); });
+  $$('#optBody .tab').forEach(t => t.classList.toggle('on', t.id === 'tab-' + name));
+  if (name === 'general') renderGeneral();
+  if (name === 'styles') { renderPalette(); renderStyleForm(); }
   if (name === 'dict') renderDict();
   if (name === 'ask') renderKb(true);
-  if (name === 'styles') { renderPalette(); renderStyleForm(); }
 }
-$$('#mainTabs button').forEach(b => { b.onclick = () => showMain(b.dataset.main); });
-$('#mainTabs').addEventListener('keydown', e => {   // arrow keys move between tabs
-  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
-  const t = $$('#mainTabs button'); let i = t.findIndex(x => x.dataset.main === S.main);
-  i = e.key === 'Home' ? 0 : e.key === 'End' ? t.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + t.length) % t.length;
-  e.preventDefault(); showMain(t[i].dataset.main, true);
+function openOptions(name) { showOpt(name || S.opt || 'general'); const d = $('#dlgOptions'); if (!d.open) d.showModal(); }
+function renderGeneral() {
+  const s = S.settings || {}, f = $('#optFolder'); f.textContent = '';
+  if (FOLDER) f.append(el('div', {}, 'Working folder: ', el('b', {}, s.machine || '')), el('div', { class: 'note' }, 'Your projects are saved in: ' + (Local.root ? Local.root.name + '\\' + Local.userRel().replace('/', '\\') : (s.userFolder || ''))));
+  else f.append(el('div', {}, 'Projects folder: ', el('b', {}, s.projectsDir || '')), el('div', { class: 'note' }, 'On the program PC this folder is changed in Settings.'));
+  $('#bChangeFolder').hidden = !FOLDER;
+}
+$('#bOptions').onclick = () => openOptions();
+$('#optClose').onclick = () => $('#dlgOptions').close();
+$('#dlgOptions').addEventListener('close', () => { if (S.blocks && S.blocks.length) focusBlock(S.sel); });
+$$('#optNav button').forEach(b => { b.onclick = () => showOpt(b.dataset.opt); });
+$('#optNav').addEventListener('keydown', e => {   // up / down arrows move between the sections
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return; e.preventDefault();
+  const t = $$('#optNav button'); let i = t.findIndex(x => x.dataset.opt === S.opt); i = (i + (e.key === 'ArrowDown' ? 1 : -1) + t.length) % t.length;
+  showOpt(t[i].dataset.opt); t[i].focus();
 });
-S.main = 'write'; $$('#left .tab').forEach(t => t.classList.remove('on'));
 
-/* ---- preview in its own window (second screen), kept in sync over a BroadcastChannel ---- */
-const PV = { win: null, ch: null, q: 0 };
+/* ---- AI suggestions panel (next to the text) ---- */
+function setAI(on, render = true) {
+  $('#cols').classList.toggle('ai-open', on); $('#bAI').classList.toggle('on', on); $('#bAI').setAttribute('aria-expanded', on);
+  try { localStorage.setItem('gdAI', on ? '1' : '0'); } catch { }
+  if (on && render) { ollamaCheck(); renderAssistBlock(); renderAssistUnknown(); }
+  $$('#blocks textarea').forEach(autosize);
+}
+$('#bAI').onclick = () => setAI(!$('#cols').classList.contains('ai-open'));
+$('#bAIClose').onclick = () => { setAI(false); focusBlock(S.sel); };
+try { setAI(localStorage.getItem('gdAI') === '1', false); } catch { }
+
+/* ---- preview: its own window (second screen) is THE preview; kept in sync over a BroadcastChannel ---- */
+const PV = { win: null, ch: null, q: 0, tried: false, armed: false };
 const pvActive = () => !!(PV.win && !PV.win.closed);
 function pvSend(m) { if (PV.ch && pvActive()) try { PV.ch.postMessage(m); } catch { } }
 function pvPush() {   // the whole layout is small, so the window always gets the complete current state
@@ -612,59 +628,65 @@ function pvPush() {   // the whole layout is small, so the window always gets th
   });
 }
 function pvState() {
-  const on = pvActive(), c = $('#cols');
-  c.classList.toggle('popped', on); $('#bPopOut').classList.toggle('on', on);
-  $('#bPopOut').textContent = on ? '⧉ Bring preview back' : '⧉ Preview in new window';
-  $('#bPreviewToggle').hidden = on;
+  const on = pvActive(), b = $('#bPreviewChip'); b.classList.toggle('on', on);
+  b.textContent = on ? 'Preview window' : 'Preview window closed - click to open (Alt+P)';
+  b.setAttribute('aria-label', on ? 'Preview window is open. Press to bring it to the front.' : 'Preview window is closed. Press to open it.');
 }
-function pvClosed() { PV.win = null; pvState(); if (S.main === 'write') relayoutWrite(); setStatus('Preview window closed - the preview is back in the editor'); }
-function pvToggle() {
-  if (pvActive()) { try { PV.ch.postMessage({ t: 'close' }); PV.win.close(); } catch { } pvClosed(); return; }
-  if (!PV.ch) { message('Not supported', 'This browser cannot open a synchronized preview window. Please use Microsoft Edge or Google Chrome.'); return; }
+function pvClosed() { PV.win = null; pvState(); setStatus('The preview window was closed. Click “Preview window” at the bottom right (or press Alt+P) to open it again.'); }
+function pvOpen() {
+  if (pvActive()) { try { PV.win.focus(); } catch { } return true; }
+  PV.tried = true;
+  if (!PV.ch) { message('Not supported', 'This browser cannot open a synchronized preview window. Please use Microsoft Edge or Google Chrome.'); return false; }
   let f = {}; try { f = JSON.parse(localStorage.getItem('gdPopBounds') || '{}'); } catch { }
   const feat = `popup=yes,width=${f.w > 300 ? f.w : 900},height=${f.h > 300 ? f.h : 900}` + (Number.isFinite(f.x) && Number.isFinite(f.y) ? `,left=${f.x},top=${f.y}` : '');
   PV.win = window.open('preview.html', 'gdPreview', feat);
-  if (!PV.win) { message('The window was blocked', 'Your browser blocked the pop-up window. Allow pop-ups for this site (icon at the right of the address bar), then click the button again.'); return; }
-  pvState(); setStatus('Preview opened in its own window - drag it to your other screen. It follows what you type.');
+  if (!PV.win) { pvState(); message('The preview window was blocked', 'Your browser blocked the pop-up window. Allow pop-ups for this site (icon at the right end of the address bar), then press Alt+P or click “Preview window” at the bottom right.'); return false; }
+  pvState(); setTimeout(() => { try { window.focus(); } catch { } }, 250);   // give the keyboard back to the text
+  return true;
 }
 try { if (typeof BroadcastChannel !== 'undefined') {
   PV.ch = new BroadcastChannel('gd-preview');
   PV.ch.onmessage = e => {
     const m = e.data || {};
-    if (m.t === 'hello' && pvActive()) { if (S.fontBuf) pvSend({ t: 'font', buf: S.fontBuf }); S.layout ? (PV.q = 0, pvPush()) : 0; }
+    if (m.t === 'hello' && pvActive()) { if (S.fontBuf) pvSend({ t: 'font', buf: S.fontBuf }); if (S.layout) { PV.q = 0; pvPush(); } }
     else if (m.t === 'select' && S.blocks[m.b]) { selectBlock(m.b); focusBlock(m.b); }
     else if (m.t === 'bye') setTimeout(() => { if (!pvActive()) pvClosed(); }, 300);
   };
 } } catch { PV.ch = null; }
 setInterval(() => { if (PV.win && PV.win.closed) pvClosed(); }, 1000);
 window.addEventListener('pagehide', () => { if (pvActive()) try { PV.win.close(); } catch { } });
-$('#bPopOut').onclick = pvToggle; $('#bPopOut2').onclick = pvToggle;
+$('#bPreviewChip').onclick = pvOpen; $('#bPreviewOpen').onclick = () => { $('#dlgOptions').close(); pvOpen(); };
+/* the first click after the editor has started opens the preview window (browsers only allow a window to open after a click) */
+document.addEventListener('click', () => { if (PV.armed && !PV.tried && !pvActive()) pvOpen(); }, true);
+pvState();
 
-/* ---- resizable text | preview split, hide preview, text size ---- */
+/* ---- text size in the editor ---- */
 (function () {
-  const cols = $('#cols'), sp = $('#splitter'); let pct = 62;
-  try { pct = +localStorage.getItem('gdEditorW') || 62; if (localStorage.getItem('gdNoPreview') === '1') cols.classList.add('nopreview'); S.efs = +localStorage.getItem('gdEfs') || 20; } catch { S.efs = S.efs || 20; }
-  const setPct = p => { pct = Math.max(30, Math.min(85, p)); cols.style.setProperty('--editorW', pct + '%'); };
-  const done = () => { try { localStorage.setItem('gdEditorW', String(Math.round(pct))); } catch { } relayoutWrite(); };
-  setPct(pct);
-  sp.addEventListener('pointerdown', e => { sp.setPointerCapture(e.pointerId); sp.classList.add('drag'); });
-  sp.addEventListener('pointermove', e => { if (!sp.classList.contains('drag')) return; const r = cols.getBoundingClientRect(); setPct((e.clientX - r.left) / r.width * 100); });
-  sp.addEventListener('pointerup', () => { sp.classList.remove('drag'); done(); });
-  sp.addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setPct(pct + (e.key === 'ArrowRight' ? 3 : -3)); done(); } });
-  const tog = $('#bPreviewToggle'), syncTog = () => { const h = cols.classList.contains('nopreview'); tog.textContent = h ? 'Show preview' : 'Hide preview'; tog.setAttribute('aria-pressed', h); };
-  tog.onclick = () => { cols.classList.toggle('nopreview'); try { localStorage.setItem('gdNoPreview', cols.classList.contains('nopreview') ? '1' : '0'); } catch { } syncTog(); relayoutWrite(); };
-  syncTog();
+  try { S.efs = +localStorage.getItem('gdEfs') || 20; } catch { S.efs = 20; }
   const setFs = n => { S.efs = Math.max(14, Math.min(44, n)); $('#blocks').style.setProperty('--efs', S.efs + 'px'); try { localStorage.setItem('gdEfs', String(S.efs)); } catch { } $$('#blocks textarea').forEach(autosize); };
   $('#eIn').onclick = () => setFs(S.efs + 2); $('#eOut').onclick = () => setFs(S.efs - 2); setFs(S.efs);
 })();
+
+/* ---- change the working folder (folder mode only) ---- */
+$('#bChangeFolder').onclick = async () => {
+  if (!window.showDirectoryPicker) return;
+  if (S.dirty) {
+    if (S.name) { if (!(await saveProject(true))) return; }
+    else if ((await message('Unsaved work', 'The current project has no name and has unsaved changes. They will be lost when you change the folder.', [['Cancel', 'cancel'], ['Change folder', 'ok', true]])) !== 'ok') return;
+  }
+  let h; try { h = await showDirectoryPicker({ id: 'gd-shared', mode: 'readwrite' }); } catch (e) { if (e.name !== 'AbortError') message('Could not open the folder', e.message); return; }
+  await Local.kvSet('root', h); S.dirty = false; location.reload();
+};
+
 $('#bSaveAll').onclick = async () => { S.linked = true; try { await saveGlobalNow(); toast('Settings saved for all projects'); } catch (e) { message('Could not save', e.message); } };
 $('#bNew').onclick = newProject; $('#bOpen').onclick = openProject; $('#bSave').onclick = () => saveProject(false);
 $('#bImport').onclick = importText; $('#bExport').onclick = exportBrl; $('#bSettings').onclick = openSettings;
 $('#bExit').onclick = async () => { if (S.dirty && S.name) await saveProject(true);
   if (S.settings.shared) { document.body.innerHTML = '<p style="padding:30px;font:16px system-ui">Your work is saved. You can close this tab. (The team server keeps running for everybody else.)</p>'; return; }
   try { await API.post('/api/quit', {}); } catch { } document.body.innerHTML = '<p style="padding:30px;font:16px system-ui">Global Dots Editor has stopped. You can close this tab.</p>'; };
+['bImport', 'bExport', 'bSettings', 'bExit'].forEach(id => { const f = $('#' + id).onclick; $('#' + id).onclick = e => { $('#dlgOptions').close(); return f.call(e.currentTarget, e); }; });
+$('#projName').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } });
 $('#projName').onclick = async () => { $('#nameInput').value = S.name; const v = await dialog('#dlgName'); const n = $('#nameInput').value.trim(); if (v === 'ok' && n) { setName(n); changed(); saveProject(true); } };
-$('#bAddBlock').onclick = () => insertBlock(S.blocks.length, (S.blocks[S.sel] || {}).style || 'paragraph');
 $('#bAddSymbol').onclick = () => openAdd('');
 $('#dictSearch').oninput = renderDict;
 $('#symWord').oninput = refreshSym; $('#symCode').oninput = refreshSym;
@@ -677,6 +699,7 @@ $('#zIn').onclick = () => { S.fs = Math.min(40, S.fs + 2); renderPreview(); }; $
    while you type, move the cursor, or scroll either window. */
 let syncLock = 0, rafE = 0, rafP = 0;
 function alignPreview(i, typing) {
+  if (!$('#preview').offsetParent) return;   // the preview is in its own window
   const rows = $$(`#pages .row[data-b="${i}"]`), blk = $(`#blocks .block[data-i="${i}"]`); if (!rows.length || !blk) return;
   const ed = $('#blocks').getBoundingClientRect(), pv = $('#pages'), pr = pv.getBoundingClientRect(), b = blk.getBoundingClientRect();
   const target = typing ? rows[rows.length - 1] : rows[0];
@@ -709,6 +732,7 @@ document.addEventListener('keydown', e => {
   if (e.ctrlKey && /^[1-9]$/.test(e.key)) { const st = S.styles[+e.key - 1]; if (st) { e.preventDefault(); applyStyle(st.id); } }
   else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(false); }
   else if (e.ctrlKey && e.key.toLowerCase() === 'e') { e.preventDefault(); exportBrl(); }
+  else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'p') { e.preventDefault(); pvOpen(); }
 });
 window.addEventListener('beforeunload', e => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
 (async () => { FOLDER = !(await probeServer()); if (FOLDER) await connectFolder(); boot(); })();

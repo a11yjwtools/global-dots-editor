@@ -160,7 +160,12 @@ async function probeServer() {
   catch { return false; }
 }
 
-/* Ask the user to pick (or re-open) the shared folder. Needs a click, so it shows a dialog. */
+/* Connect to the working folder.
+   - First time ever: the user chooses the folder once (where the projects will be saved). It is remembered for good.
+   - Every later visit: the remembered folder is used again, nothing is asked while the browser still allows access.
+     After the browser has been restarted it may want one click / key press to allow access again: that is a single
+     "Continue" button with the keyboard focus on it (choose "Allow on every visit" in the browser's own question and
+     even that is no longer needed). The user only picks a different folder on purpose (Options > Change folder). */
 async function connectFolder() {
   const d = document.getElementById('dlgConnect'), msg = document.getElementById('connMsg');
   if (!window.showDirectoryPicker) { document.body.innerHTML = '<p style="padding:30px;font:16px system-ui">This program needs <b>Microsoft Edge</b> or <b>Google Chrome</b> to open the shared folder. Please open this link there.</p>'; await new Promise(() => { }); }
@@ -168,10 +173,19 @@ async function connectFolder() {
   const saved = await Local.kvGet('root');
   try { if (saved && (await saved.queryPermission({ mode: 'readwrite' })) === 'granted') { await Local.use(saved); return; } } catch { }
   await new Promise(res => {
-    const again = document.getElementById('connReuse'), pick = document.getElementById('connPick');
+    const again = document.getElementById('connReuse'), pick = document.getElementById('connPick'), title = document.getElementById('connTitle'), text = document.getElementById('connText');
     const done = async h => { await Local.use(h); await Local.kvSet('root', h); d.close(); res(); };
-    if (saved) { again.hidden = false; again.textContent = 'Reconnect to “' + saved.name + '”'; again.onclick = async () => { try { if ((await saved.requestPermission({ mode: 'readwrite' })) === 'granted') await done(saved); else msg.textContent = 'Permission was not given.'; } catch (e) { msg.textContent = e.message; } }; }
+    if (saved) {
+      title.textContent = 'Welcome back';
+      text.textContent = 'Continue working in your folder “' + saved.name + '”. Your browser may ask once to allow access: choose “Allow on every visit” and it will not ask again.';
+      again.hidden = false; again.textContent = 'Continue in “' + saved.name + '”'; pick.textContent = 'Use a different folder…'; pick.className = '';
+      again.onclick = async () => { try { if ((await saved.requestPermission({ mode: 'readwrite' })) === 'granted') await done(saved); else msg.textContent = 'Permission was not given.'; } catch (e) { msg.textContent = e.message; } };
+    } else {
+      title.textContent = 'Choose your working folder';
+      text.textContent = 'Choose the folder where your projects will be saved (for example a shared team folder such as \\\\server\\share\\GlobalDots). The dictionary additions, styles and knowledge documents are kept there too. You choose it only once: the editor remembers it, and you can change it later in Options.';
+      again.hidden = true; pick.textContent = 'Choose folder…'; pick.className = 'primary';
+    }
     pick.onclick = async () => { try { await done(await showDirectoryPicker({ id: 'gd-shared', mode: 'readwrite' })); } catch (e) { if (e.name !== 'AbortError') msg.textContent = e.message; } };
-    d.showModal();
+    d.showModal(); (saved ? again : pick).focus();
   });
 }
