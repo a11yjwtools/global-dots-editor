@@ -208,7 +208,7 @@ function renderAssistBlock() {
   host.append(el('div', { class: 'btnrow' }, el('button', { class: 'sm', onclick: () => askRewrite() }, '✨ Ask Ollama: reword using dictionary words')), el('div', { id: 'aiOut' }));
 }
 function renderAssistUnknown() {
-  const host = $('#aiUnknown'); if (!host || !S.dict) return; host.innerHTML = ''; const list = allUnknown(); $('#unkCount').textContent = list.length || '';
+  const host = $('#aiUnknown'); if (!host || !S.dict) return; host.innerHTML = ''; const list = allUnknown(); $('#unkCount').textContent = $('#tabUnk').textContent = list.length || '';
   if (!list.length) { host.append(el('div', { class: 'note' }, 'Every word has a Global Dots sign. 👍')); return; }
   const cur = new Set((((S.blocks[S.sel] || {})._unk) || []).map(u => u.word.toLowerCase()));
   list.sort((a, b) => (cur.has(b.word.toLowerCase()) ? 1 : 0) - (cur.has(a.word.toLowerCase()) ? 1 : 0));
@@ -512,6 +512,48 @@ async function offerRulesImport() {
   } }); inp.click();
 }
 
+/* ------------------------------------------------------- dictionary + braille font */
+/* The base dictionary is the SAME rules.txt as the global-dots project, read from GitHub every time the editor starts.
+   The copy in the shared folder (data/rules.txt) is refreshed from it and is only the offline fallback. */
+const RULES_URL = 'https://raw.githubusercontent.com/a11yjwtools/global-dots/main/Source/rules.txt';
+async function syncRules() {
+  try {
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 8000);
+    const r = await fetch(RULES_URL, { cache: 'no-cache', signal: c.signal }); clearTimeout(t);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const text = await r.text(); if (parseRules(text).length < 50) throw new Error('unexpected content');
+    S.rulesSource = 'global-dots repository';
+    if (text !== S.baseRules) { S.baseRules = text; try { await API.post('/api/rules', text); } catch { } }   // keep the offline copy current
+  } catch (e) { S.rulesSource = S.baseRules.trim() ? 'saved copy - the global-dots repository could not be reached' : 'none'; }
+}
+
+/* MEPS Braille font: app/fonts/MEPSBraille.ttf (server / launcher), or data/MEPSBraille.ttf in the shared folder (web link).
+   If neither exists the preview shows a button to choose the file once; it is then stored in the shared folder for the team. */
+const FONT_URL = 'fonts/MEPSBraille.ttf';
+const isFontData = buf => { if (!buf || buf.byteLength < 1000) return false; const m = new DataView(buf).getUint32(0); return m === 0x00010000 || m === 0x74727565 || m === 0x4F54544F; };
+async function addFont(buf) { const ff = new FontFace('MEPSBraille', buf); await ff.load(); document.fonts.add(ff); S.fontOk = true; }
+async function ensureFont() {
+  if (FOLDER && Local.fontOk) S.fontOk = true;
+  if (!S.fontOk) {
+    try {
+      const r = await fetch(FONT_URL); const buf = r.ok ? await r.arrayBuffer() : null;
+      if (isFontData(buf)) { await addFont(buf); if (FOLDER && !(await Local.getFile('data/MEPSBraille.ttf'))) await Local.write('data/MEPSBraille.ttf', new Blob([buf])); }
+    } catch { }
+  }
+  $('#fontNotice').hidden = !!S.fontOk;
+}
+$('#bFont').onclick = () => {
+  const inp = el('input', { type: 'file', accept: '.ttf,.otf', onchange: async () => {
+    const f = inp.files[0]; if (!f) return;
+    try {
+      const buf = await f.arrayBuffer(); if (!isFontData(buf)) throw new Error('This is not a font file.');
+      await addFont(buf); if (FOLDER) await Local.write('data/MEPSBraille.ttf', new Blob([buf]));
+      $('#fontNotice').hidden = true; renderedPages = []; renderPreview(); renderDict();
+      toast(FOLDER ? 'Braille font installed in the shared folder' : 'Braille font loaded (copy it to app\\fonts\\MEPSBraille.ttf to keep it)');
+    } catch (e) { message('Could not load the font', e.message); }
+  } }); inp.click();
+};
+
 /* --------------------------------------------------------------------- boot */
 async function boot() {
   try {
@@ -519,6 +561,7 @@ async function boot() {
     S.baseRules = rules; S.sharedRules = custom; S.settings = settings; if (styles) { const arr = Array.isArray(styles) ? styles : styles.styles; if (arr && arr.length) { S.defaultStyles = arr; S.linked = true; S.globalPage = Array.isArray(styles) ? null : styles.page; } }
     S.styleModel = new StyleModel(model || {});
   } catch (e) { setStatus('Could not load data: ' + e.message); showOffline(e); return; }
+  await syncRules();
   if (S.settings.shared) { while (!GD_USER) await askUser(); showUser(); } else if (S.settings.perUser === 'true') showUser(S.settings.user);
   S.styles = S.defaultStyles ? cloneStyles(S.defaultStyles) : cloneStyles(DEFAULT_STYLES);
   DEFAULT_STYLES.forEach(d => { if (!S.styles.some(s => s.id === d.id)) S.styles.push(cloneStyles([d])[0]); }); migrateStyles(S.styles);
@@ -526,20 +569,52 @@ async function boot() {
   globalSig = settingsSig(); updateAllState();
   S.blocks = [newBlock('title'), newBlock('paragraph')];
   rebuildDict(); refreshAll(); focusBlock(0);
-  const n = [...S.dict.words.keys()].length; setStatus(`Dictionary loaded: ${n} words/signs` + (FOLDER ? ` · folder: ${S.settings.machine}` : ''));
+  const n = [...S.dict.words.keys()].length; setStatus(`Dictionary loaded: ${n} words/signs (${S.rulesSource})` + (FOLDER ? ` · folder: ${S.settings.machine}` : ''));
   if (FOLDER && !S.baseRules.trim()) offerRulesImport();
+  ensureFont();
   ollamaCheck();
 }
 
-function togglePanel(show) {
-  const c = $('#cols'); const on = show === undefined ? c.classList.contains('noleft') : show;
-  c.classList.toggle('noleft', !on); $('#bPanel').classList.toggle('primary', on);
-  try { localStorage.setItem('gdPanel', on ? '1' : '0'); } catch { }
-  renderedPages = []; renderPreview(); $$('#blocks textarea').forEach(autosize);
+/* ---- main tabs: Write (big text + preview) | Styles & page | AI suggestions | Dictionary | Ask / Knowledge ---- */
+function relayoutWrite() { renderedPages = []; renderPreview(); $$('#blocks textarea').forEach(autosize); }
+function showMain(name, focusTab) {
+  S.main = name; const write = name === 'write', c = $('#cols');
+  c.classList.toggle('write', write); c.classList.toggle('other', !write);
+  $$('#mainTabs button').forEach(x => { const on = x.dataset.main === name; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; if (on && focusTab) x.focus(); });
+  $$('#left .tab').forEach(t => t.classList.toggle('on', t.id === 'tab-' + name));
+  if (write) { relayoutWrite(); focusBlock(S.sel); return; }
+  if (name === 'ai') { ollamaCheck(); renderAssistBlock(); renderAssistUnknown(); }
+  if (name === 'dict') renderDict();
+  if (name === 'ask') renderKb(true);
+  if (name === 'styles') { renderPalette(); renderStyleForm(); }
 }
-$('#bPanel').onclick = () => togglePanel();
+$$('#mainTabs button').forEach(b => { b.onclick = () => showMain(b.dataset.main); });
+$('#mainTabs').addEventListener('keydown', e => {   // arrow keys move between tabs
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+  const t = $$('#mainTabs button'); let i = t.findIndex(x => x.dataset.main === S.main);
+  i = e.key === 'Home' ? 0 : e.key === 'End' ? t.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + t.length) % t.length;
+  e.preventDefault(); showMain(t[i].dataset.main, true);
+});
+S.main = 'write'; $$('#left .tab').forEach(t => t.classList.remove('on'));
+
+/* ---- resizable text | preview split, hide preview, text size ---- */
+(function () {
+  const cols = $('#cols'), sp = $('#splitter'); let pct = 62;
+  try { pct = +localStorage.getItem('gdEditorW') || 62; if (localStorage.getItem('gdNoPreview') === '1') cols.classList.add('nopreview'); S.efs = +localStorage.getItem('gdEfs') || 20; } catch { S.efs = S.efs || 20; }
+  const setPct = p => { pct = Math.max(30, Math.min(85, p)); cols.style.setProperty('--editorW', pct + '%'); };
+  const done = () => { try { localStorage.setItem('gdEditorW', String(Math.round(pct))); } catch { } relayoutWrite(); };
+  setPct(pct);
+  sp.addEventListener('pointerdown', e => { sp.setPointerCapture(e.pointerId); sp.classList.add('drag'); });
+  sp.addEventListener('pointermove', e => { if (!sp.classList.contains('drag')) return; const r = cols.getBoundingClientRect(); setPct((e.clientX - r.left) / r.width * 100); });
+  sp.addEventListener('pointerup', () => { sp.classList.remove('drag'); done(); });
+  sp.addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setPct(pct + (e.key === 'ArrowRight' ? 3 : -3)); done(); } });
+  const tog = $('#bPreviewToggle'), syncTog = () => { const h = cols.classList.contains('nopreview'); tog.textContent = h ? 'Show preview' : 'Hide preview'; tog.setAttribute('aria-pressed', h); };
+  tog.onclick = () => { cols.classList.toggle('nopreview'); try { localStorage.setItem('gdNoPreview', cols.classList.contains('nopreview') ? '1' : '0'); } catch { } syncTog(); relayoutWrite(); };
+  syncTog();
+  const setFs = n => { S.efs = Math.max(14, Math.min(44, n)); $('#blocks').style.setProperty('--efs', S.efs + 'px'); try { localStorage.setItem('gdEfs', String(S.efs)); } catch { } $$('#blocks textarea').forEach(autosize); };
+  $('#eIn').onclick = () => setFs(S.efs + 2); $('#eOut').onclick = () => setFs(S.efs - 2); setFs(S.efs);
+})();
 $('#bSaveAll').onclick = async () => { S.linked = true; try { await saveGlobalNow(); toast('Settings saved for all projects'); } catch (e) { message('Could not save', e.message); } };
-try { if (localStorage.getItem('gdPanel') === '1') $('#cols').classList.remove('noleft'), $('#bPanel').classList.add('primary'); } catch { }
 $('#bNew').onclick = newProject; $('#bOpen').onclick = openProject; $('#bSave').onclick = () => saveProject(false);
 $('#bImport').onclick = importText; $('#bExport').onclick = exportBrl; $('#bSettings').onclick = openSettings;
 $('#bExit').onclick = async () => { if (S.dirty && S.name) await saveProject(true);
@@ -550,7 +625,6 @@ $('#bAddBlock').onclick = () => insertBlock(S.blocks.length, (S.blocks[S.sel] ||
 $('#bAddSymbol').onclick = () => openAdd('');
 $('#dictSearch').oninput = renderDict;
 $('#symWord').oninput = refreshSym; $('#symCode').oninput = refreshSym;
-$$('.tabs button').forEach(b => b.onclick = () => { $$('.tabs button').forEach(x => x.classList.toggle('on', x === b)); $$('.tab').forEach(t => t.classList.toggle('on', t.id === 'tab-' + b.dataset.tab)); if (b.dataset.tab === 'assist') { ollamaCheck(); renderAssistBlock(); renderAssistUnknown(); } if (b.dataset.tab === 'dict') renderDict(); if (b.dataset.tab === 'ask') renderKb(true); });
 $$('#viewSeg button').forEach(b => b.onclick = () => { S.view = b.dataset.v; $$('#viewSeg button').forEach(x => x.classList.toggle('on', x === b)); renderedPages = []; renderPreview(); });
 try { S.guides = localStorage.getItem('gdGuides') !== '0'; } catch { S.guides = true; }
 $('#bGuides').classList.toggle('on', S.guides);
@@ -582,7 +656,6 @@ $('#pages').addEventListener('scroll', () => {
   });
 });
 window.addEventListener('resize', () => alignPreview(S.sel, false));
-$('#bDock').onclick = () => { const d = $('#aiDock'); d.classList.toggle('collapsed'); $('#bDock').textContent = d.classList.contains('collapsed') ? '▴' : '▾'; };
 $('#bLearned').onclick = () => {
   const l = $('#aiLearned'); l.hidden = !l.hidden; if (l.hidden) return; l.innerHTML = '';
   l.append(el('b', {}, 'How the AI understands your signs (learned from the dictionary)'), el('ul', {}, advisor().knowledge().map(t => el('li', {}, t))),
