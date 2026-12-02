@@ -34,7 +34,7 @@ const Local = {
   async use(h) {
     Local.root = h;
     for (const p of ['data', 'data/knowledge', 'Projects']) await Local.dir(p, true);
-    try { const f = await Local.getFile('data/MEPSBraille.ttf'); if (f) { const ff = new FontFace('MEPSBraille', await f.arrayBuffer()); await ff.load(); document.fonts.add(ff); Local.fontOk = true; } } catch { }
+    try { const f = await Local.getFile('data/MEPSBraille.ttf'); if (f) { const fbuf = await f.arrayBuffer(), ff = new FontFace('MEPSBraille', fbuf); await ff.load(); document.fonts.add(ff); Local.fontOk = true; Local.fontBuf = fbuf; } } catch { }
   },
   userRel() { return 'Projects/' + Local.safe(GD_USER || 'user'); },
 

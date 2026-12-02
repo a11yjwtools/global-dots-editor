@@ -104,12 +104,14 @@ function renderPreview() {
   highlight(S.sel, false);
   const unk = allUnknown().length, words = S.blocks.reduce((n, b) => n + (b.text.match(/\S+/g) || []).length, 0);
   $('#pageInfo').textContent = `${L.pages.length} page${L.pages.length > 1 ? 's' : ''}`;
+  pvPush();
   $('#statusStats').textContent = `${S.blocks.length} blocks · ${words} words · ${unk ? unk + ' not in dictionary' : 'all words found'}`;
 }
 function markUnknownInPreview() {
   $$('#pages .row').forEach(r => { const t = $$('.c', r).map(c => c.textContent).join(''); if (t.includes('[')) { let inBr = false; $$('.c', r).forEach(c => { const ch = c.textContent; if (ch === '[') inBr = true; c.classList.toggle('bad', inBr); if (ch === ']') inBr = false; }); } });
 }
 function highlight(i, scroll) {
+  pvSend({ t: 'sel', b: i, scroll: !!scroll });
   $$('#pages .row.hl').forEach(r => r.classList.remove('hl'));
   const rows = $$(`#pages .row[data-b="${i}"]`); rows.forEach(r => r.classList.add('hl'));
   if (scroll && rows[0]) { const host = $('#pages'), r = rows[0].getBoundingClientRect(), h = host.getBoundingClientRect(); if (r.top < h.top + 20 || r.bottom > h.bottom - 20) rows[0].scrollIntoView({ block: 'center', behavior: 'smooth' }); }
@@ -531,9 +533,9 @@ async function syncRules() {
    If neither exists the preview shows a button to choose the file once; it is then stored in the shared folder for the team. */
 const FONT_URL = 'fonts/MEPSBraille.ttf';
 const isFontData = buf => { if (!buf || buf.byteLength < 1000) return false; const m = new DataView(buf).getUint32(0); return m === 0x00010000 || m === 0x74727565 || m === 0x4F54544F; };
-async function addFont(buf) { const ff = new FontFace('MEPSBraille', buf); await ff.load(); document.fonts.add(ff); S.fontOk = true; }
+async function addFont(buf) { const ff = new FontFace('MEPSBraille', buf); await ff.load(); document.fonts.add(ff); S.fontOk = true; S.fontBuf = buf; pvSend({ t: 'font', buf }); }
 async function ensureFont() {
-  if (FOLDER && Local.fontOk) S.fontOk = true;
+  if (FOLDER && Local.fontOk) { S.fontOk = true; S.fontBuf = Local.fontBuf; }
   if (!S.fontOk) {
     try {
       const r = await fetch(FONT_URL); const buf = r.ok ? await r.arrayBuffer() : null;
@@ -596,6 +598,47 @@ $('#mainTabs').addEventListener('keydown', e => {   // arrow keys move between t
   e.preventDefault(); showMain(t[i].dataset.main, true);
 });
 S.main = 'write'; $$('#left .tab').forEach(t => t.classList.remove('on'));
+
+/* ---- preview in its own window (second screen), kept in sync over a BroadcastChannel ---- */
+const PV = { win: null, ch: null, q: 0 };
+const pvActive = () => !!(PV.win && !PV.win.closed);
+function pvSend(m) { if (PV.ch && pvActive()) try { PV.ch.postMessage(m); } catch { } }
+function pvPush() {   // the whole layout is small, so the window always gets the complete current state
+  if (!PV.ch || !pvActive() || PV.q) return;
+  PV.q = requestAnimationFrame(() => {
+    PV.q = 0; if (!S.layout) return;
+    pvSend({ t: 'state', name: S.name, sel: S.sel, page: { cols: S.page.cols, rows: S.page.rows, firstPageNumber: S.page.firstPageNumber },
+      pages: S.layout.pages.map(pg => pg.rows.map(r => ({ text: r.text, b: r.b, pn: !!r.pn }))) });
+  });
+}
+function pvState() {
+  const on = pvActive(), c = $('#cols');
+  c.classList.toggle('popped', on); $('#bPopOut').classList.toggle('on', on);
+  $('#bPopOut').textContent = on ? '⧉ Bring preview back' : '⧉ Preview in new window';
+  $('#bPreviewToggle').hidden = on;
+}
+function pvClosed() { PV.win = null; pvState(); if (S.main === 'write') relayoutWrite(); setStatus('Preview window closed - the preview is back in the editor'); }
+function pvToggle() {
+  if (pvActive()) { try { PV.ch.postMessage({ t: 'close' }); PV.win.close(); } catch { } pvClosed(); return; }
+  if (!PV.ch) { message('Not supported', 'This browser cannot open a synchronized preview window. Please use Microsoft Edge or Google Chrome.'); return; }
+  let f = {}; try { f = JSON.parse(localStorage.getItem('gdPopBounds') || '{}'); } catch { }
+  const feat = `popup=yes,width=${f.w > 300 ? f.w : 900},height=${f.h > 300 ? f.h : 900}` + (Number.isFinite(f.x) && Number.isFinite(f.y) ? `,left=${f.x},top=${f.y}` : '');
+  PV.win = window.open('preview.html', 'gdPreview', feat);
+  if (!PV.win) { message('The window was blocked', 'Your browser blocked the pop-up window. Allow pop-ups for this site (icon at the right of the address bar), then click the button again.'); return; }
+  pvState(); setStatus('Preview opened in its own window - drag it to your other screen. It follows what you type.');
+}
+try { if (typeof BroadcastChannel !== 'undefined') {
+  PV.ch = new BroadcastChannel('gd-preview');
+  PV.ch.onmessage = e => {
+    const m = e.data || {};
+    if (m.t === 'hello' && pvActive()) { if (S.fontBuf) pvSend({ t: 'font', buf: S.fontBuf }); S.layout ? (PV.q = 0, pvPush()) : 0; }
+    else if (m.t === 'select' && S.blocks[m.b]) { selectBlock(m.b); focusBlock(m.b); }
+    else if (m.t === 'bye') setTimeout(() => { if (!pvActive()) pvClosed(); }, 300);
+  };
+} } catch { PV.ch = null; }
+setInterval(() => { if (PV.win && PV.win.closed) pvClosed(); }, 1000);
+window.addEventListener('pagehide', () => { if (pvActive()) try { PV.win.close(); } catch { } });
+$('#bPopOut').onclick = pvToggle; $('#bPopOut2').onclick = pvToggle;
 
 /* ---- resizable text | preview split, hide preview, text size ---- */
 (function () {
