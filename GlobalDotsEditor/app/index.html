@@ -18,21 +18,22 @@
   <button id="bSave" class="primary">Save</button>
   <button id="bImport">Import text…</button>
   <button id="bExport" class="accent">Finish &amp; export .brl</button>
-  <button id="bPanel" title="Show / hide style settings, assistant and dictionary">⚙ Styles &amp; tools</button>
   <button id="bSettings">Settings</button>
   <button id="bExit" title="Stop the program">Exit</button>
 </header>
 
-<main id="cols" class="noleft">
+<nav id="mainTabs" role="tablist" aria-label="Sections">
+  <button role="tab" data-main="write" class="on" aria-selected="true">✎ Write</button>
+  <button role="tab" data-main="styles" aria-selected="false">🎨 Styles &amp; page</button>
+  <button role="tab" data-main="ai" aria-selected="false">💡 AI suggestions <span id="tabUnk" class="badge" title="Words with no sign"></span></button>
+  <button role="tab" data-main="dict" aria-selected="false">📖 Dictionary</button>
+  <button role="tab" data-main="ask" aria-selected="false">❓ Ask / Knowledge</button>
+</nav>
+
+<main id="cols" class="write">
   <!-- LEFT: styles / assistant / dictionary -->
   <aside id="left">
-    <div class="tabs">
-      <button data-tab="styles" class="on">Styles</button>
-      <button data-tab="dict">Dictionary</button>
-      <button data-tab="ask">Ask / Knowledge</button>
-    </div>
-
-    <section id="tab-styles" class="tab on">
+    <section id="tab-styles" class="tab" role="tabpanel">
       <h3>Apply style <small>(Ctrl+1…8)</small></h3>
       <div id="palette"></div>
       <button id="bSaveAll" class="primary wide" title="Use the style and page settings below in every project, now and in the future">✓ Save these settings for all projects</button>
@@ -43,13 +44,31 @@
       <div id="pageForm" class="form"></div>
     </section>
 
-    <section id="tab-dict" class="tab">
+    <section id="tab-ai" class="tab" role="tabpanel">
+      <div id="aiDock">
+        <div id="aiHead">
+          <b>💡 AI suggestions</b> <span class="hint">built-in offline AI · <span id="aiStatus"></span></span>
+          <div class="spacer"></div>
+          <label class="chk sm"><input id="shareNew" type="checkbox" checked> save new signs for all projects</label>
+          <button id="bLearned" class="sm" title="What the AI learned about how your signs are built">What it learned</button>
+        </div>
+        <div id="aiBody">
+          <div id="aiLearned" class="learned" hidden></div>
+          <div class="aicols">
+            <div><h4>This paragraph</h4><div id="aiBlock" class="aibox"></div></div>
+            <div><h4>Words with no sign <span id="unkCount" class="badge"></span></h4><div id="aiUnknown" class="aibox"></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-dict" class="tab" role="tabpanel">
       <input id="dictSearch" type="search" placeholder="Search word or code…">
       <button id="bAddSymbol" class="primary wide">+ Add new word / symbol</button>
       <div id="dictList"></div>
     </section>
 
-    <section id="tab-ask" class="tab">
+    <section id="tab-ask" class="tab" role="tabpanel">
       <h3>Ask about Global Dots</h3>
       <textarea id="askQ" rows="3" placeholder="e.g. How do I show a future time? What is the rule for a Box Main Thought?"></textarea>
       <div class="btnrow"><button id="bAsk" class="primary">Find answer</button><span id="askState" class="note"></span></div>
@@ -67,27 +86,15 @@
       <b>Source text</b>
       <span class="hint">Enter = new paragraph · Ctrl+1…8 = style</span>
       <div class="spacer"></div>
+      <button id="eOut" title="Smaller text">A−</button><button id="eIn" title="Bigger text">A+</button>
+      <button id="bPreviewToggle" title="Hide / show the Global Dots preview">Hide preview</button>
       <button id="bAddBlock">+ Paragraph</button>
     </div>
     <div id="ribbon" title="Click a style to apply it to the paragraph you are in"></div>
     <div id="blocks"></div>
-    <div id="aiDock">
-      <div id="aiHead">
-        <b>💡 AI suggestions</b> <span class="hint">built-in offline AI · <span id="aiStatus"></span></span>
-        <div class="spacer"></div>
-        <label class="chk sm"><input id="shareNew" type="checkbox" checked> save new signs for all projects</label>
-        <button id="bLearned" class="sm" title="What the AI learned about how your signs are built">What it learned</button>
-        <button id="bDock" class="sm" title="Show / hide">▾</button>
-      </div>
-      <div id="aiBody">
-        <div id="aiLearned" class="learned" hidden></div>
-        <div class="aicols">
-          <div><h4>This paragraph</h4><div id="aiBlock" class="aibox"></div></div>
-          <div><h4>Words with no sign <span id="unkCount" class="badge"></span></h4><div id="aiUnknown" class="aibox"></div></div>
-        </div>
-      </div>
-    </div>
   </section>
+
+  <div id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize the text and preview panes (left / right arrow keys)" tabindex="0" title="Drag to resize"></div>
 
   <!-- RIGHT: braille preview -->
   <section id="preview">
@@ -97,6 +104,10 @@
       <div class="seg" id="viewSeg"><button data-v="braille" class="on">⠃ Braille</button><button data-v="ascii">ASCII</button></div>
       <button id="bGuides" title="Show the 34 cells of every line as dots, plus a cell ruler">· Guides</button>
       <button id="zOut" title="Smaller">A−</button><button id="zIn" title="Bigger">A+</button>
+    </div>
+    <div id="fontNotice" class="fontnotice" hidden>
+      <span>The <b>MEPS Braille font</b> is not installed, so the braille dots cannot be drawn.</span>
+      <button id="bFont" class="sm primary">Choose MEPSBraille.ttf…</button>
     </div>
     <div id="pages"></div>
   </section>
@@ -125,7 +136,7 @@
   <label>Ollama model <select id="setModel"></select></label>
   <div id="setOllama" class="note"></div>
   <label>Dictionary file (rules.txt) <input id="setRules" type="file" accept=".txt"></label>
-  <div class="note">Loading a new rules.txt replaces the base dictionary. Words you added yourself are kept.</div>
+  <div class="note">The dictionary is loaded automatically from the <b>global-dots</b> repository (Source/rules.txt) every time the editor starts. Choosing a file here replaces it only until the next start. Words you added yourself are always kept.</div>
   <label class="chk"><input id="setStyleDefault" type="checkbox"> Save the current styles as my defaults for new projects</label>
   <div class="btns"><button value="cancel">Cancel</button><button value="ok" class="primary" id="setOk">Save settings</button></div></form></dialog>
 
