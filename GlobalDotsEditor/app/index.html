@@ -9,112 +9,124 @@
 <body>
 <header id="top">
   <div class="brand">⠿ Global Dots Editor</div>
-  <div id="projName" class="projname" title="Click to rename / name your project">Untitled project</div>
-  <span id="saveState" class="savestate"></span>
-  <button id="userTag" class="sm" title="Your name: your projects are kept in your own folder" hidden></button>
+  <div id="projName" class="projname" title="Click to name / rename your project" role="button" tabindex="0">Untitled project</div>
+  <span id="saveState" class="savestate" aria-live="polite"></span>
   <div class="spacer"></div>
   <button id="bNew">New</button>
   <button id="bOpen">Open…</button>
   <button id="bSave" class="primary">Save</button>
-  <button id="bImport">Import text…</button>
-  <button id="bExport" class="accent">Finish &amp; export .brl</button>
-  <button id="bSettings">Settings</button>
-  <button id="bExit" title="Stop the program">Exit</button>
+  <button id="bAI" aria-expanded="false" aria-controls="aiPanel" title="Show / hide the AI suggestions next to your text">💡 AI suggestions <span id="tabUnk" class="badge" title="Words with no sign"></span></button>
+  <button id="bOptions" aria-haspopup="dialog" title="Styles &amp; page, dictionary, import, export, settings…">⋯ Options</button>
 </header>
 
-<nav id="mainTabs" role="tablist" aria-label="Sections">
-  <button role="tab" data-main="write" class="on" aria-selected="true">✎ Write</button>
-  <button role="tab" data-main="styles" aria-selected="false">🎨 Styles &amp; page</button>
-  <button role="tab" data-main="ai" aria-selected="false">💡 AI suggestions <span id="tabUnk" class="badge" title="Words with no sign"></span></button>
-  <button role="tab" data-main="dict" aria-selected="false">📖 Dictionary</button>
-  <button role="tab" data-main="ask" aria-selected="false">❓ Ask / Knowledge</button>
-</nav>
+<div id="fontNotice" class="fontnotice" hidden>
+  <span>The <b>MEPS Braille font</b> is not installed, so the braille dots cannot be drawn in the preview window.</span>
+  <button id="bFont" class="sm primary">Choose MEPSBraille.ttf…</button>
+</div>
 
-<main id="cols" class="write">
-  <!-- LEFT: styles / assistant / dictionary -->
-  <aside id="left">
-    <section id="tab-styles" class="tab" role="tabpanel">
-      <h3>Apply style <small>(Ctrl+1…8)</small></h3>
-      <div id="palette"></div>
-      <button id="bSaveAll" class="primary wide" title="Use the style and page settings below in every project, now and in the future">✓ Save these settings for all projects</button>
-      <div id="allState" class="note"></div>
-      <h3>Style settings <span id="editingName"></span></h3>
-      <div id="styleForm" class="form"></div>
-      <h3>Page</h3>
-      <div id="pageForm" class="form"></div>
-    </section>
-
-    <section id="tab-ai" class="tab" role="tabpanel">
-      <div id="aiDock">
-        <div id="aiHead">
-          <b>💡 AI suggestions</b> <span class="hint">built-in offline AI · <span id="aiStatus"></span></span>
-          <div class="spacer"></div>
-          <label class="chk sm"><input id="shareNew" type="checkbox" checked> save new signs for all projects</label>
-          <button id="bLearned" class="sm" title="What the AI learned about how your signs are built">What it learned</button>
-        </div>
-        <div id="aiBody">
-          <div id="aiLearned" class="learned" hidden></div>
-          <div class="aicols">
-            <div><h4>This paragraph</h4><div id="aiBlock" class="aibox"></div></div>
-            <div><h4>Words with no sign <span id="unkCount" class="badge"></span></h4><div id="aiUnknown" class="aibox"></div></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-dict" class="tab" role="tabpanel">
-      <input id="dictSearch" type="search" placeholder="Search word or code…">
-      <button id="bAddSymbol" class="primary wide">+ Add new word / symbol</button>
-      <div id="dictList"></div>
-    </section>
-
-    <section id="tab-ask" class="tab" role="tabpanel">
-      <h3>Ask about Global Dots</h3>
-      <textarea id="askQ" rows="3" placeholder="e.g. How do I show a future time? What is the rule for a Box Main Thought?"></textarea>
-      <div class="btnrow"><button id="bAsk" class="primary">Find answer</button><span id="askState" class="note"></span></div>
-      <div id="askOut" class="aibox kbout"></div>
-      <h3>Knowledge <span id="kbCount" class="badge"></span></h3>
-      <div class="note">Documents here are shared with the whole team and used by the AI (search + Ollama answers). Add rules, style guides, examples, decisions…</div>
-      <div class="btnrow"><button id="bKbFile" class="sm primary">+ Add file (.txt .md .docx .csv)</button><button id="bKbNote" class="sm">+ Write a note</button></div>
-      <div id="kbList"></div>
-    </section>
-  </aside>
-
-  <!-- CENTER: source text -->
+<main id="cols">
+  <!-- the text -->
   <section id="editor">
     <div class="pane-title">
       <b>Source text</b>
       <span class="hint">Enter = new paragraph · Ctrl+1…8 = style</span>
-      <div class="spacer"></div>
-      <button id="eOut" title="Smaller text">A−</button><button id="eIn" title="Bigger text">A+</button>
-      <button id="bPopOut" title="Show the Global Dots preview in its own window, for example on your second screen. It stays in sync with the text.">⧉ Preview in new window</button>
-      <button id="bPreviewToggle" title="Hide / show the Global Dots preview">Hide preview</button>
-      <button id="bAddBlock">+ Paragraph</button>
     </div>
     <div id="ribbon" title="Click a style to apply it to the paragraph you are in"></div>
     <div id="blocks"></div>
   </section>
 
-  <div id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize the text and preview panes (left / right arrow keys)" tabindex="0" title="Drag to resize"></div>
+  <!-- AI suggestions: a panel next to the text, opened from the top bar -->
+  <aside id="aiPanel" aria-label="AI suggestions">
+    <div id="aiDock">
+      <div id="aiHead">
+        <b>💡 AI suggestions</b>
+        <div class="spacer"></div>
+        <button id="bAIClose" class="sm" title="Close this panel" aria-label="Close AI suggestions">✕</button>
+      </div>
+      <div class="note">Built-in offline AI · <span id="aiStatus"></span></div>
+      <label class="chk sm"><input id="shareNew" type="checkbox" checked> save new signs for all projects</label>
+      <div id="aiBody">
+        <div class="btnrow"><button id="bLearned" class="sm" title="What the AI learned about how your signs are built">What it learned</button></div>
+        <div id="aiLearned" class="learned" hidden></div>
+        <div class="aicols">
+          <div><h4>This paragraph</h4><div id="aiBlock" class="aibox"></div></div>
+          <div><h4>Words with no sign <span id="unkCount" class="badge"></span></h4><div id="aiUnknown" class="aibox"></div></div>
+        </div>
+      </div>
+    </div>
+  </aside>
 
-  <!-- RIGHT: braille preview -->
-  <section id="preview">
-    <div class="pane-title">
-      <b>Global Dots preview</b> <span id="pageInfo" class="hint"></span>
-      <div class="spacer"></div>
-      <button id="bPopOut2" title="Open the preview in its own window (second screen)">⧉ Pop out</button>
-      <div class="seg" id="viewSeg"><button data-v="braille" class="on">⠃ Braille</button><button data-v="ascii">ASCII</button></div>
-      <button id="bGuides" title="Show the 34 cells of every line as dots, plus a cell ruler">· Guides</button>
-      <button id="zOut" title="Smaller">A−</button><button id="zIn" title="Bigger">A+</button>
-    </div>
-    <div id="fontNotice" class="fontnotice" hidden>
-      <span>The <b>MEPS Braille font</b> is not installed, so the braille dots cannot be drawn.</span>
-      <button id="bFont" class="sm primary">Choose MEPSBraille.ttf…</button>
-    </div>
+  <!-- the Global Dots preview lives in its own window (preview.html); this element is only the renderer's workspace -->
+  <section id="preview" hidden aria-hidden="true">
+    <span id="pageInfo"></span>
+    <div class="seg" id="viewSeg"><button data-v="braille" class="on">Braille</button><button data-v="ascii">ASCII</button></div>
+    <button id="bGuides"></button><button id="zOut"></button><button id="zIn"></button>
     <div id="pages"></div>
   </section>
 </main>
-<footer id="status"><span id="statusText">Ready</span><span class="spacer"></span><span id="statusStats"></span></footer>
+<footer id="status"><span id="statusText">Ready</span><span class="spacer"></span><button id="bPreviewChip" class="chip-btn" title="The Global Dots preview opens in its own window, for example on your second screen (Alt+P)"></button><span id="statusStats"></span></footer>
+
+<!-- Options window -->
+<dialog id="dlgOptions" aria-labelledby="optTitle">
+  <div class="opthead"><h3 id="optTitle">Options</h3><div class="spacer"></div><button type="button" id="optClose" aria-label="Close the options window">✕ Close</button></div>
+  <div class="optwrap">
+    <nav id="optNav" aria-label="Options sections">
+      <button type="button" data-opt="general" class="on">Project &amp; program</button>
+      <button type="button" data-opt="styles">Styles &amp; page</button>
+      <button type="button" data-opt="dict">Dictionary</button>
+      <button type="button" data-opt="ask">Ask / Knowledge</button>
+    </nav>
+    <div id="optBody">
+      <section id="tab-general" class="tab on">
+        <h3>Project</h3>
+        <div class="optgrid">
+          <button id="bExport" class="accent">Finish &amp; export .brl <small>Ctrl+E</small></button>
+          <button id="bImport">Import text…</button>
+        </div>
+        <h3>Preview window</h3>
+        <div class="optgrid"><button id="bPreviewOpen">⧉ Open / show the preview window <small>Alt+P</small></button></div>
+        <h3>Text size in the editor</h3>
+        <div class="btnrow"><button id="eOut" title="Smaller text">A−</button><button id="eIn" title="Bigger text">A+</button></div>
+        <h3>Where your work is saved</h3>
+        <div id="optFolder"></div>
+        <div class="btnrow"><button id="bChangeFolder">Change folder…</button></div>
+        <div class="note">The editor always uses the same folder (the one you chose first) until you change it here.</div>
+        <h3>You</h3>
+        <div class="btnrow"><button id="userTag" title="Your name: your projects are kept in your own folder" hidden></button></div>
+        <h3>Program</h3>
+        <div class="optgrid"><button id="bSettings">Settings…</button><button id="bExit" title="Stop the program">Exit</button></div>
+      </section>
+
+      <section id="tab-styles" class="tab">
+        <h3>Apply style <small>(Ctrl+1…8)</small></h3>
+        <div id="palette"></div>
+        <button id="bSaveAll" class="primary wide" title="Use the style and page settings below in every project, now and in the future">✓ Save these settings for all projects</button>
+        <div id="allState" class="note"></div>
+        <h3>Style settings <span id="editingName"></span></h3>
+        <div id="styleForm" class="form"></div>
+        <h3>Page</h3>
+        <div id="pageForm" class="form"></div>
+      </section>
+
+      <section id="tab-dict" class="tab">
+        <input id="dictSearch" type="search" placeholder="Search word or code…">
+        <button id="bAddSymbol" class="primary wide">+ Add new word / symbol</button>
+        <div id="dictList"></div>
+      </section>
+
+      <section id="tab-ask" class="tab">
+        <h3>Ask about Global Dots</h3>
+        <textarea id="askQ" rows="3" placeholder="e.g. How do I show a future time? What is the rule for a Box Main Thought?"></textarea>
+        <div class="btnrow"><button id="bAsk" class="primary">Find answer</button><span id="askState" class="note"></span></div>
+        <div id="askOut" class="aibox kbout"></div>
+        <h3>Knowledge <span id="kbCount" class="badge"></span></h3>
+        <div class="note">Documents here are shared with the whole team and used by the AI (search + Ollama answers). Add rules, style guides, examples, decisions…</div>
+        <div class="btnrow"><button id="bKbFile" class="sm primary">+ Add file (.txt .md .docx .csv)</button><button id="bKbNote" class="sm">+ Write a note</button></div>
+        <div id="kbList"></div>
+      </section>
+    </div>
+  </div>
+</dialog>
 
 <!-- dialogs -->
 <dialog id="dlgName"><form method="dialog"><h3>Project name</h3><p class="note">The name is used for the folder, the saved work, the source .txt and the .brl file.</p>
@@ -145,10 +157,10 @@
 <dialog id="dlgUser"><form method="dialog"><h3>Who are you?</h3><p class="note">Your name keeps your projects in your own folder, separate from your colleagues'. Use the same name every time.</p>
   <input id="userInput" type="text" maxlength="40" placeholder="e.g. Maria"><div class="btns"><button value="ok" class="primary" id="userOk">OK</button></div></form></dialog>
 
-<dialog id="dlgConnect"><form method="dialog" onsubmit="return false"><h3>Connect to the shared folder</h3>
-  <p class="note">Choose the team's shared folder once (for example <b>\\server\share\GlobalDots</b>). Your projects, the dictionary and the knowledge documents are stored there. Your browser will ask you to allow access.</p>
+<dialog id="dlgConnect"><form method="dialog" onsubmit="return false"><h3 id="connTitle">Choose your working folder</h3>
+  <p class="note" id="connText"></p>
   <div id="connMsg" class="warn"></div>
-  <div class="btns"><button type="button" id="connReuse" class="primary" hidden></button><button type="button" id="connPick" class="primary">Choose shared folder…</button></div></form></dialog>
+  <div class="btns"><button type="button" id="connReuse" class="primary" hidden></button><button type="button" id="connPick">Choose folder…</button></div></form></dialog>
 
 <dialog id="dlgNote"><form method="dialog"><h3>New knowledge note</h3>
   <label>Title <input id="noteTitle" type="text" maxlength="60" placeholder="e.g. Rules for time words"></label>
