@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Global Dots preview</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body class="popwin">
+<div class="pane-title">
+  <b>Global Dots preview</b> <span id="pageInfo" class="hint"></span>
+  <div class="spacer"></div>
+  <div class="seg" id="viewSeg"><button data-v="braille" class="on">⠃ Braille</button><button data-v="ascii">ASCII</button></div>
+  <button id="bGuides" title="Show the 34 cells of every line as dots, plus a cell ruler">· Guides</button>
+  <button id="zOut" title="Smaller">A−</button><button id="zIn" title="Bigger">A+</button>
+</div>
+<div id="pvMsg" class="fontnotice">Waiting for the editor window… If this stays, close this window and open it again from the editor (button “Preview in new window”).</div>
+<div id="pages" class="braille guides" aria-live="off"></div>
+<script src="js/preview.js"></script>
+</body>
+</html>
