@@ -64,11 +64,11 @@ async function addEntry(word, code, shared) {
 /* ------------------------------------------------------------ compute/layout */
 function ensureTranslated(b) {
   if (b._v === S.dict.version && b._t === b.text) return;
-  const r = translate(b.text, S.dict); b._code = r.code; b._unk = r.unknown; b._v = S.dict.version; b._t = b.text;
+  const r = translate(b.text, S.dict); b._code = r.code; b._unk = r.unknown; b._chunks = r.chunks; b._bad = r.bad; b._skip = r.skip; b._v = S.dict.version; b._t = b.text;
 }
 function relayout() {
   S.blocks.forEach(ensureTranslated);
-  S.layout = paginate(S.blocks.map(b => ({ style: b.style, code: b._code })), styleMap(), S.page);
+  S.layout = paginate(S.blocks.map(b => ({ style: b.style, code: b._code, chunks: b._chunks, text: b.text })), styleMap(), S.page);
 }
 function allUnknown() {
   const m = new Map();
@@ -127,30 +127,138 @@ function renderPalette() {
 function applyStyle(id) { const b = S.blocks[S.sel]; if (!b) return; b.style = id; S.editingStyle = id; changed(); renderBlocks(); renderPalette(); renderStyleForm(); focusBlock(S.sel); }
 
 function renderBlocks() {
-  const host = $('#blocks'); host.innerHTML = '';
+  const host = $('#blocks'), top = host.scrollTop; host.innerHTML = ''; S.editing = -1;
   S.blocks.forEach((b, i) => host.append(blockEl(b, i)));
-  S.blocks.forEach((b, i) => { autosize($('textarea', host.children[i])); updateChips(i); });
+  relayout(); refreshFormat(true);
+  S.blocks.forEach((b, i) => updateChips(i));
+  host.scrollTop = top;
 }
 function blockEl(b, i) {
   const st = getStyle(b.style);
-  const sel = el('select', { onchange: e => { b.style = e.target.value; S.sel = i; S.editingStyle = b.style; changed(); renderBlocks(); renderPalette(); renderStyleForm(); } },
+  const sel = el('select', { 'aria-label': 'Style of paragraph ' + (i + 1), onchange: e => { b.style = e.target.value; S.sel = i; S.editingStyle = b.style; changed(); renderBlocks(); renderPalette(); renderStyleForm(); } },
     S.styles.map(s => el('option', { value: s.id, selected: s.id === b.style }, s.name)));
-  const ta = el('textarea', { rows: 1, placeholder: st.pageBreak ? '(page break)' : 'Type or paste text…', spellcheck: 'true', 'data-i': i });
+  const ta = el('textarea', { rows: 1, placeholder: st.pageBreak ? '(page break)' : 'Type or paste text…', spellcheck: 'true', 'data-i': i, 'aria-label': 'Paragraph ' + (i + 1) + ', ' + st.name });
   ta.value = b.text;
-  if (st.pageBreak) ta.style.display = 'none';
   ta.addEventListener('input', () => { b.text = ta.value.replace(/\n/g, ' '); if (b.text !== ta.value) ta.value = b.text; autosize(ta); S.sel = i; syncLock = performance.now() + 350; changed(true); updateChips(i); suggestForBlock(i); });
   ta.addEventListener('click', () => alignPreview(i, true));
   ta.addEventListener('keyup', e => { if (/^(Arrow|Home|End|Page)/.test(e.key)) alignPreview(i, true); });
-  ta.addEventListener('focus', () => selectBlock(i));
+  ta.addEventListener('focus', () => { enterEdit(i); selectBlock(i); });
   ta.addEventListener('keydown', e => blockKey(e, i, ta));
   ta.addEventListener('paste', e => {
     const t = (e.clipboardData || window.clipboardData).getData('text');
     if (/\r?\n/.test(t.trim())) { e.preventDefault(); const parts = t.split(/\r?\n/).map(s => s.trim()).filter(Boolean); const s0 = ta.selectionStart, s1 = ta.selectionEnd; ta.value = ta.value.slice(0, s0) + parts[0] + ta.value.slice(s1); b.text = ta.value; parts.slice(1).forEach((p, k) => S.blocks.splice(i + 1 + k, 0, newBlock(b.style, p))); changed(); renderBlocks(); focusBlock(i + parts.length - 1); }
   });
+  // the paragraph as it will be written: shown until you click it (then it turns into the edit box)
+  const fmt = el('div', { class: 'fmt', tabindex: st.pageBreak ? -1 : 0, 'aria-label': 'Paragraph ' + (i + 1) + ', ' + st.name + '. Press Enter or click to edit.' });
+  fmt.addEventListener('mousedown', e => {
+    if (e.button !== 0 || st.pageBreak) return;
+    const pos = caretFromPoint(e); e.preventDefault(); focusBlock(i, pos == null ? 'end' : pos);
+  });
+  fmt.addEventListener('focus', () => { if (!st.pageBreak) focusBlock(i, 0); });
   const tools = el('div', { class: 'tools' },
     el('button', { title: 'Move up', onclick: () => moveBlock(i, -1) }, '▲'), el('button', { title: 'Move down', onclick: () => moveBlock(i, 1) }, '▼'),
     el('button', { title: 'Insert block below', onclick: () => insertBlock(i + 1, b.style) }, '+'), el('button', { title: 'Delete block', onclick: () => deleteBlock(i) }, '✕'));
-  return el('div', { class: 'block' + (i === S.sel ? ' sel' : ''), style: `--c:${st.color}`, 'data-i': i }, sel, st.pageBreak ? el('div', { class: 'pagebreak-line' }, '── page break ──') : ta, tools, el('div', { class: 'chips' }));
+  const body = el('div', { class: 'body' }, fmt, ta);
+  return el('div', { class: 'block' + (i === S.sel ? ' sel' : ''), style: `--c:${st.color}`, 'data-i': i },
+    el('div', { class: 'left' }, sel),
+    el('div', { class: 'pg' }, el('div', { class: 'lead' }), body, el('div', { class: 'trail' })),
+    el('div', { class: 'right' }, tools, el('div', { class: 'chips' })));
+}
+
+/* ---- the page view: the text laid out exactly like the braille page (same lines, indents, blank lines, boxes, pages) ---- */
+const blockAt = i => $(`#blocks .block[data-i="${i}"]`);
+function caretFromPoint(e) {   // where in the paragraph's text did you click? (so the cursor lands exactly there)
+  const ln = e.target.closest && e.target.closest('.ln'); if (!ln) return null;
+  const t = ln.querySelector('.t'), base = +ln.dataset.s || 0;
+  if (!t) return ln.classList.contains('ph') ? 0 : null;
+  let node = null, off = 0;
+  if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(e.clientX, e.clientY); if (p) { node = p.offsetNode; off = p.offset; } }
+  else if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(e.clientX, e.clientY); if (r) { node = r.startContainer; off = r.startOffset; } }
+  if (!node || !t.contains(node)) return base + t.textContent.length;   // clicked beside the text: end of that line
+  if (node.nodeType !== 3) return base + (off ? t.textContent.length : 0);
+  let idx = 0; const w = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+  for (let n; (n = w.nextNode());) { if (n === node) return base + idx + off; idx += n.nodeValue.length; }
+  return base + t.textContent.length;
+}
+function enterEdit(i) {
+  if (S.editing === i) return;
+  const host = $('#blocks'), target = blockAt(i); if (!target) return;
+  const before = target.getBoundingClientRect().top, prev = S.editing;
+  S.editing = i;
+  if (prev >= 0) { const pe = blockAt(prev); if (pe) { pe.classList.remove('editing'); pe._fb = null; } }
+  target.classList.add('editing');
+  refreshFormat();                                     // the paragraph we just left is drawn as it will be written
+  autosize($('textarea', target));
+  requestAnimationFrame(() => { const t = $('.body', target); if (t) $('.left', target).style.paddingTop = Math.max(0, Math.round(t.getBoundingClientRect().top - target.getBoundingClientRect().top)) + 'px'; });
+  const after = target.getBoundingClientRect().top; if (Math.abs(after - before) > 1) host.scrollTop += after - before;   // keep what you clicked under the mouse
+}
+function markedText(host, b, ss, src) {   // the original words of one braille line; words with no sign are red, words that need no sign are grey
+  const end = ss + src.length, marks = [...(b._bad || []).map(m => ({ ...m, k: 'bad' })), ...(b._skip || []).map(m => ({ ...m, k: 'skip' }))].sort((x, y) => x.s - y.s);
+  let pos = ss;
+  for (const m of marks) {
+    if (m.e <= pos) continue; if (m.s >= end) break;
+    const ms = Math.max(m.s, pos), me = Math.min(m.e, end);
+    if (ms > pos) host.append(document.createTextNode(b.text.slice(pos, ms)));
+    host.append(el('span', { class: m.k, title: m.k === 'bad' ? 'Not in the dictionary - nothing is written for it' : 'Needs no sign - nothing is written for it' }, b.text.slice(ms, me)));
+    pos = me;
+  }
+  if (pos < end) host.append(document.createTextNode(b.text.slice(pos, end)));
+}
+function lineEl(x, b, fit) {
+  const { r, ri } = x, d = el('div', { class: 'ln ' + r.t, 'data-n': ri + 1 });
+  if (r.t === 'text') {
+    const t = el('span', { class: 't' });
+    if (r.src != null && r.src !== '…') markedText(t, b, r.ss, r.src); else t.textContent = r.src === '…' ? '…' : r.text.trim();
+    d.dataset.s = r.ss || 0;
+    if (r.center) { d.classList.add('ctr'); d.dataset.ind = 0; } else { d.style.paddingLeft = `calc(var(--cell) * ${r.ind})`; d.dataset.ind = r.ind; }
+    d.append(t); fit.push(d);
+  } else if (r.t === 'deco') {   // a line before / after (the box lines): drawn with the real braille dots
+    d.style.paddingLeft = `calc(var(--cell) * ${r.d.indent})`;
+    [...r.text.slice(r.d.indent, r.d.indent + r.d.width)].forEach(ch => d.append(el('span', { class: 'dc' }, ch)));
+  } else d.textContent = '\u00a0';   // blank line (the double spacing after a paragraph, or a blank line before / after)
+  return d;
+}
+function refreshFormat(force) {
+  if (!S.layout) return;
+  const cols = S.page.cols, host = $('#blocks'); host.style.setProperty('--cols', cols);
+  const per = S.blocks.map(() => []);
+  S.layout.pages.forEach((pg, pi) => pg.rows.forEach((r, ri) => { if (r.ib >= 0 && per[r.ib]) per[r.ib].push({ r, pi, ri }); }));
+  const fit = [], moved = [];
+  $$('#blocks .block').forEach((bel, i) => {
+    const b = S.blocks[i]; if (!b) return; const st = getStyle(b.style), rows = per[i];
+    const ft = rows.findIndex(x => x.r.t === 'text'); let lt = -1; rows.forEach((x, k) => { if (x.r.t === 'text') lt = k; });
+    const parts = { lead: ft < 0 ? rows : rows.slice(0, ft), body: ft < 0 ? [] : rows.slice(ft, lt + 1), trail: ft < 0 ? [] : rows.slice(lt + 1) };
+    const marks = JSON.stringify([b._bad, b._skip]) + '#' + b.text + '#' + st.name;
+    bel._fb = bel._fb || {};
+    for (const [slot, list] of Object.entries(parts)) {
+      if (slot === 'body' && bel.classList.contains('editing')) continue;   // the paragraph you are typing in is an edit box
+      const sig = list.map(x => `${x.pi}.${x.ri}.${x.r.t}.${x.r.ind}.${x.r.center ? 1 : 0}.${x.r.ss}.${x.r.src}.${x.r.text.trimEnd()}`).join('¦') + (slot === 'body' ? marks + (ft < 0) + st.pageBreak : '');
+      if (!force && bel._fb[slot] === sig) continue; bel._fb[slot] = sig;
+      const target = slot === 'body' ? $('.fmt', bel) : $('.' + slot, bel); target.textContent = '';
+      list.forEach(x => { if (x.ri === 0) target.append(el('div', { class: 'pgsep', role: 'separator', 'aria-label': 'Page ' + (S.page.firstPageNumber + x.pi) }, el('span', {}, 'Page ' + (S.page.firstPageNumber + x.pi)))); target.append(lineEl(x, b, fit)); });
+      if (slot === 'body' && !list.length) {   // a paragraph that writes nothing: empty, a page break, or only words without a sign
+        target.append(st.pageBreak ? el('div', { class: 'ln pbk' }, '── page break ──')
+          : b.text.trim() ? el('div', { class: 'ln nout', 'data-s': 0 }, el('span', { class: 't' }, b.text), el('em', {}, '  nothing is written (no sign for these words)'))
+          : el('div', { class: 'ln ph', 'data-s': 0 }, 'Type or paste text…'));
+      }
+      if (!moved.includes(bel)) moved.push(bel);
+    }
+    // the edit box uses the same indents as the page
+    const ta = $('textarea', bel), ind1 = st.indent1 | 0, ind2 = st.indent2 | 0;
+    if (st.align === 'center') { ta.style.paddingLeft = '0'; ta.style.textIndent = '0'; ta.style.textAlign = 'center'; }
+    else { ta.style.paddingLeft = `calc(var(--cell) * ${ind2})`; ta.style.textIndent = `calc(var(--cell) * ${ind1 - ind2})`; ta.style.textAlign = 'left'; }
+    bel.style.setProperty('--c', st.color);
+  });
+  requestAnimationFrame(() => {
+    // the style box sits next to the first line of text, not next to the blank lines above it
+    moved.forEach(bel => { const t = bel.classList.contains('editing') ? $('.body', bel) : $('.fmt .ln', bel); if (t) $('.left', bel).style.paddingTop = Math.max(0, Math.round(t.getBoundingClientRect().top - bel.getBoundingClientRect().top)) + 'px'; });
+    fitLines(fit);
+  });
+}
+function fitLines(list) {   // a line whose words are wider than the braille line it stands for is shrunk a little so the page keeps its shape
+  const cellPx = (() => { const f = $('#blocks .fmt'); return f && f.clientWidth ? f.clientWidth / S.page.cols : 0; })(); if (!cellPx) return;
+  const reads = list.filter(d => d.isConnected).map(d => { const t = d.firstChild, avail = (S.page.cols - (+d.dataset.ind || 0)) * cellPx; return [t, t.offsetWidth, avail]; });
+  reads.forEach(([t, w, avail]) => { t.style.fontSize = w > avail ? Math.max(55, Math.floor(avail / w * 100)) + '%' : ''; });
 }
 function autosize(ta) { if (!ta) return; ta.style.height = 'auto'; ta.style.height = Math.max(32, ta.scrollHeight + 2) + 'px'; }
 function blockKey(e, i, ta) {
@@ -160,7 +268,7 @@ function blockKey(e, i, ta) {
   else if (e.key === 'ArrowUp' && ta.selectionStart === 0 && i > 0) { e.preventDefault(); focusBlock(i - 1, 'end'); }
   else if (e.key === 'ArrowDown' && ta.selectionStart === ta.value.length && i < S.blocks.length - 1) { e.preventDefault(); focusBlock(i + 1, 0); }
 }
-function focusBlock(i, pos) { const ta = $(`#blocks .block[data-i="${i}"] textarea`); if (!ta) { selectBlock(i); return; } ta.focus(); if (pos === 'end') ta.setSelectionRange(ta.value.length, ta.value.length); else if (pos === 0) ta.setSelectionRange(0, 0); }
+function focusBlock(i, pos) { const bel = blockAt(i); if (!bel || getStyle((S.blocks[i] || {}).style).pageBreak) { selectBlock(i); return; } enterEdit(i); const ta = $('textarea', bel); ta.focus({ preventScroll: false }); if (pos === 'end') ta.setSelectionRange(ta.value.length, ta.value.length); else if (typeof pos === 'number') { const p = Math.min(pos, ta.value.length); ta.setSelectionRange(p, p); } }
 function selectBlock(i) {
   S.sel = i; $$('#blocks .block').forEach((b, k) => b.classList.toggle('sel', k === i));
   S.editingStyle = (S.blocks[i] || {}).style || S.editingStyle; renderPalette(); renderStyleForm(); highlight(i, false); renderAssistBlock(); renderAssistUnknown(); alignPreview(i, false);
@@ -343,7 +451,7 @@ function changed(typing) {
   maybeSaveGlobal();
   S.dirty = true; $('#saveState').textContent = '● unsaved';
   clearTimeout(changed._t);
-  const go = () => { renderPreview(); renderAssistUnknown(); alignPreview(S.sel, !!typing); };
+  const go = () => { renderPreview(); refreshFormat(); renderAssistUnknown(); alignPreview(S.sel, !!typing); };
   if (typing) changed._t = setTimeout(go, 60); else go();
   scheduleSave();
 }
@@ -686,11 +794,11 @@ $('#bPreviewChip').onclick = () => pvOpen(); $('#bPreviewOpen').onclick = () => 
 document.addEventListener('click', e => { if (PV.armed && !PV.tried && !pvActive() && e.target.closest && e.target.closest('#blocks, #ribbon')) pvOpen(true); }, true);
 pvState();
 
-/* ---- text size in the editor ---- */
+/* ---- text size in the editor (the page grows and shrinks with it) ---- */
 (function () {
-  try { S.efs = +localStorage.getItem('gdEfs') || 20; } catch { S.efs = 20; }
-  const setFs = n => { S.efs = Math.max(14, Math.min(44, n)); $('#blocks').style.setProperty('--efs', S.efs + 'px'); try { localStorage.setItem('gdEfs', String(S.efs)); } catch { } $$('#blocks textarea').forEach(autosize); };
-  $('#eIn').onclick = () => setFs(S.efs + 2); $('#eOut').onclick = () => setFs(S.efs - 2); setFs(S.efs);
+  try { S.efs = +localStorage.getItem('gdEfs2') || 16; } catch { S.efs = 16; }
+  const setFs = n => { S.efs = Math.max(11, Math.min(34, n)); $('#blocks').style.setProperty('--efs', S.efs + 'px'); try { localStorage.setItem('gdEfs2', String(S.efs)); } catch { } $$('#blocks textarea').forEach(autosize); requestAnimationFrame(() => { $$('#blocks .ln.text .t').forEach(t => t.style.fontSize = ''); fitLines($$('#blocks .ln.text')); }); };
+  $('#eIn').onclick = () => setFs(S.efs + 1); $('#eOut').onclick = () => setFs(S.efs - 1); setFs(S.efs);
 })();
 
 /* ---- change the working folder (folder mode only) ---- */

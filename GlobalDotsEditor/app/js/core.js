@@ -75,16 +75,17 @@ function tokenizeSource(text) {
 
 /** Translate plain text into Global Dots ASCII. Returns { code, unknown:[{word,type}] }. */
 function translate(text, dict) {
-  const toks = tokenizeSource(String(text).replace(/ /g, ' '));
-  const units = [], unknown = [];
+  const src = String(text).replace(/\u00a0/g, ' '), toks = tokenizeSource(src);
+  { let p = 0; toks.forEach(k => { k.s = p; p += k.v.length; k.e = p; }); }   // character positions in the source text
+  const units = [], unknown = [], bad = [], skip = [];
   const add = (t, extra) => units.push(Object.assign({ text: t, gb: t.startsWith(NBSP), ga: t.endsWith(NBSP) }, extra));
-  const unk = (word, type) => { /* no sign = nothing is written; the word is only reported in `unknown` */ if (!unknown.some(u => u.word.toLowerCase() === word.toLowerCase())) unknown.push({ word, type }); };
+  const unk = (word, type, k) => { /* no sign = nothing is written; the word is only reported in `unknown` */ if (k) bad.push({ s: k.s, e: k.e }); if (!unknown.some(u => u.word.toLowerCase() === word.toLowerCase())) unknown.push({ word, type }); };
   const isNum = k => k && k.t === 'n';
   let i = 0;
   while (i < toks.length) {
     const k = toks[i];
     if (k.t === 's') { i++; continue; }
-    if (k.t === 'n') { add(numberCode(k.v)); i++; continue; }
+    if (k.t === 'n') { add(numberCode(k.v), { s: k.s, e: k.e }); i++; continue; }
     if (k.t === 'w') {
       // longest phrase first (multi-word signs such as HOW MANY, HOLY SPIRIT)
       const words = [], idx = []; let j = i;
@@ -95,33 +96,44 @@ function translate(text, dict) {
       let done = false;
       for (let n = words.length; n >= 1 && !done; n--) {
         const key = normKey(words.slice(0, n).join(' '));
-        if (dict.words.has(key)) { const c = dict.words.get(key); if (c) add(c); i = idx[n - 1] + 1; done = true; }
+        if (dict.words.has(key)) { const c = dict.words.get(key), r = { s: toks[i].s, e: toks[idx[n - 1]].e }; if (c) add(c, r); else skip.push(r); i = idx[n - 1] + 1; done = true; }
       }
       if (done) continue;
       const w = k.v;
       if (/[-]/.test(w)) {                                   // hyphenated: try each part
         const parts = w.split('-').filter(Boolean);
         if (parts.every(p => dict.words.get(normKey(p)))) {
-          parts.forEach((p, n) => { if (n) add('-', { gb: true, ga: true }); add(dict.words.get(normKey(p))); });
+          parts.forEach((p, n) => { if (n) add('-', { gb: true, ga: true, s: k.s, e: k.e }); add(dict.words.get(normKey(p)), { s: k.s, e: k.e }); });
           i++; continue;
         }
       }
-      unk(w, 'word'); i++; continue;
+      unk(w, 'word', k); i++; continue;
     }
     // punctuation / symbols
     let ch = k.v;
     if (ch === '"') { const prev = toks[i - 1]; ch = (!prev || prev.t === 's') ? '“' : '”'; }
     if (ch === "'" ) ch = '’';
-    if (ch === '-' && isNum(toks[i - 1]) && isNum(toks[i + 1])) { add('-', { gb: true, ga: true }); i++; continue; }
-    if (dict.punct.has(ch)) add(dict.punct.get(ch));
-    else if (dict.words.has(normKey(ch))) add(dict.words.get(normKey(ch)));
-    else if (ch === '-') add('-');
-    else unk(ch, 'punct');
+    if (ch === '-' && isNum(toks[i - 1]) && isNum(toks[i + 1])) { add('-', { gb: true, ga: true, s: k.s, e: k.e }); i++; continue; }
+    if (dict.punct.has(ch)) add(dict.punct.get(ch), { s: k.s, e: k.e });
+    else if (dict.words.has(normKey(ch))) add(dict.words.get(normKey(ch)), { s: k.s, e: k.e });
+    else if (ch === '-') add('-', { s: k.s, e: k.e });
+    else unk(ch, 'punct', k);
     i++;
   }
   let code = '';
-  units.forEach((u, n) => { const p = units[n - 1]; if (n && !(p.ga || u.gb)) code += ' '; code += u.text; });
-  return { code, unknown };
+  // "chunks" = the pieces of code that are never split by a line break (a word + its glued punctuation); each remembers
+  // which part of the source text it came from, so the editor can show the original words on the same lines as the braille.
+  const chunks = []; let curChunk = null;
+  units.forEach((u, n) => {
+    const p = units[n - 1], ns = units[n + 1] ? units[n + 1].s : src.length;
+    if (n && !(p.ga || u.gb)) code += ' ';
+    code += u.text;
+    if (!curChunk || (n && !(p.ga || u.gb))) { curChunk = { t: '', s: u.s, e: u.e, ns }; chunks.push(curChunk); }
+    curChunk.t += u.text; curChunk.e = u.e; curChunk.ns = ns;
+  });
+  const flat = [];   // a piece that contains a plain space is wrapped as several pieces (like code.split(' ')), all pointing at the same source
+  chunks.forEach(c => c.t.split(' ').filter(Boolean).forEach(t => flat.push({ t, s: c.s, e: c.e, ns: c.ns })));
+  return { code, unknown, chunks: flat, bad, skip };
 }
 
 /* ------------------------------------------------------------ page layout */
@@ -135,25 +147,27 @@ function decoLine(d, cols) {
   return ' '.repeat(ind) + s.slice(0, width);
 }
 
-function wrapText(code, first, rest, cols, center) {
-  const chunks = code.split(' ').filter(Boolean);
-  const lines = []; let cur = '', ind = first;
-  const flush = () => { lines.push({ text: cur, ind }); cur = ''; ind = rest; };
-  for (let c of chunks) {
+/** Wrap pieces of code into lines of at most `cols` cells. Returns [{ text, ind, center, from, to, cont }]:
+ *  text = the finished line (indent / centring applied), from..to = which pieces are on it, cont = continuation of a very long piece. */
+function wrapLines(chunks, first, rest, cols, center) {
+  const lines = []; let cur = '', ind = first, from = -1, to = -1, cont = false;
+  const flush = () => { lines.push({ text: cur, ind, from, to, cont }); cur = ''; ind = rest; from = -1; cont = false; };
+  chunks.forEach((c0, k) => {
+    let c = c0, again = false;
     for (;;) {
-      const avail = center ? cols : cols - ind;
-      if (!cur) { if (c.length <= avail) { cur = c; break; } cur = c.slice(0, avail); c = c.slice(avail); flush(); continue; }
-      if (cur.length + 1 + c.length <= avail) { cur += ' ' + c; break; }
+      const avail = Math.max(1, center ? cols : cols - ind);
+      if (!cur) { from = k; to = k; cont = again; if (c.length <= avail) { cur = c; break; } cur = c.slice(0, avail); c = c.slice(avail); flush(); again = true; continue; }
+      if (cur.length + 1 + c.length <= avail) { cur += ' ' + c; to = k; break; }
       flush();
     }
-  }
-  if (cur) lines.push({ text: cur, ind });
+  });
+  if (cur) lines.push({ text: cur, ind, from, to, cont });
   return lines.map(l => {
-    const t = l.text.replace(/ /g, ' ');
-    if (center) return ' '.repeat(Math.max(0, Math.floor((cols - t.length) / 2))) + t;
-    return ' '.repeat(l.ind) + t;
+    const t = l.text.replace(/\u00a0/g, ' ');
+    return Object.assign(l, { center: !!center, text: center ? ' '.repeat(Math.max(0, Math.floor((cols - t.length) / 2))) + t : ' '.repeat(l.ind) + t });
   });
 }
+function wrapText(code, first, rest, cols, center) { return wrapLines(code.split(' ').filter(Boolean), first, rest, cols, center).map(l => l.text); }
 
 function pageNumberText(n) { return '#' + String(n).split('').map(d => DIGIT[d]).join(''); }
 
@@ -168,7 +182,16 @@ function paginate(blocks, styles, S) {
   const styleOf = b => styles[b.style] || Object.values(styles)[0];
   const pages = []; let cur = [];
   const newPage = () => { pages.push(cur); cur = []; };
-  const linesOf = (blk, st) => (blk.code && blk.code.trim()) ? wrapText(blk.code, st.indent1 | 0, st.indent2 | 0, cols, st.align === 'center') : [];
+  const linesOf = (blk, st) => {
+    const pieces = blk.chunks ? blk.chunks.map(c => c.t) : ((blk.code && blk.code.trim()) ? blk.code.split(' ').filter(Boolean) : []);
+    return pieces.length ? wrapLines(pieces, st.indent1 | 0, st.indent2 | 0, cols, st.align === 'center') : [];
+  };
+  const srcOf = (blk, ln) => {   // the part of the ORIGINAL text that is written on this braille line
+    const ch = blk.chunks, text = blk.text || ''; if (!ch || !text || !ch[ln.from]) return null;
+    if (ln.cont) return { src: '…', ss: ch[ln.from].ns };
+    const s = ln.from === 0 ? 0 : ch[ln.from].s, e = ch[ln.to].ns, raw = text.slice(s, e);
+    return { src: raw.trim(), ss: s + (raw.length - raw.trimStart().length) };
+  };
   const isBox = b => { const s = styleOf(b); return !!s.box && !s.pageBreak; };
   const segs = [];                                         // [from, to] block ranges; a run of box paragraphs is one segment
   for (let i = 0; i < blocks.length;) {
@@ -181,14 +204,14 @@ function paginate(blocks, styles, S) {
     if (first.pageBreakBefore && cur.length) newPage();
     const items = [];
     const sp = b => { if (dbl) items.push({ t: 'sp', s: '', b }); };
-    const decoPush = (d, b) => { items.push({ t: 'deco', s: decoLine(d, cols), b }); sp(b); };
+    const decoPush = (d, b) => { items.push({ t: 'deco', s: decoLine(d, cols), b, d }); sp(b); };
     const attachedNext = i => { const n = blocks[i + 1]; return !!n && !!styleOf(n).attach && !styleOf(n).pageBreak; };
     if (first.blankBefore && !first.attach) items.push({ t: 'blank', s: '', b: from });
     if (first.lineBefore && first.lineBefore.on) decoPush(first.lineBefore, from);
     const closing = !!(last.lineAfter && last.lineAfter.on);
     for (let bi = from; bi <= to; bi++) {
       const lines = linesOf(blocks[bi], styleOf(blocks[bi]));
-      lines.forEach(l => items.push({ t: 'text', s: l, b: bi }));
+      lines.forEach(l => items.push({ t: 'text', s: l.text, b: bi, ln: l, blk: blocks[bi] }));
       if (lines.length && !(attachedNext(bi) && !(bi === to && closing))) sp(bi);   // blank only after the last (run-over) line of the last attached paragraph
     }
     if (last.lineAfter && last.lineAfter.on) decoPush(last.lineAfter, to);
@@ -207,9 +230,14 @@ function paginate(blocks, styles, S) {
   if (cur.length || !pages.length) pages.push(cur);
   return {
     pages: pages.map((items, pi) => {
-      const rows = items.map(it => ({ text: it.s.padEnd(cols).slice(0, cols), b: it.t === 'sp' ? -1 : it.b }));
-      while (rows.length < S.rows) rows.push({ text: ' '.repeat(cols), b: -1 });
-      if (S.pageNumber) rows[S.rows - 1] = { text: pageNumberText(S.firstPageNumber + pi).padStart(cols).slice(-cols), b: -1, pn: true };
+      const rows = items.map(it => {
+        const row = { text: it.s.padEnd(cols).slice(0, cols), b: it.t === 'sp' ? -1 : it.b, t: it.t, ib: it.b };   // t = kind of line, ib = the paragraph it belongs to
+        if (it.t === 'text') { row.ind = it.ln.ind; row.center = it.ln.center; row.cells = it.ln.text.trim().length; Object.assign(row, srcOf(it.blk, it.ln) || {}); }
+        if (it.t === 'deco') row.d = { indent: it.d.indent | 0, width: it.s.trim().length };
+        return row;
+      });
+      while (rows.length < S.rows) rows.push({ text: ' '.repeat(cols), b: -1, t: 'pad', ib: -1 });
+      if (S.pageNumber) rows[S.rows - 1] = { text: pageNumberText(S.firstPageNumber + pi).padStart(cols).slice(-cols), b: -1, pn: true, t: 'pn', ib: -1 };
       return { rows: rows.slice(0, S.rows) };
     })
   };
@@ -253,4 +281,4 @@ function flipCode(code) { return [...code].map(c => mapGlyph(c, FLIP_V)).join(''
 /** Small text picture of a cell, e.g. for tooltips. */
 function cellPicture(ch) { const d = dotsOf(ch); const p = n => d.includes(n) ? '●' : '○'; return `${p(1)}${p(4)}\n${p(2)}${p(5)}\n${p(3)}${p(6)}`; }
 
-if (typeof module !== 'undefined') module.exports = { parseRules, buildDictionary, translate, paginate, buildBrl, DEFAULT_STYLES, DEFAULT_PAGE, migrateStyles, normKey, pageNumberText, ABRAILLE, dotsOf, mirrorCode, flipCode };
+if (typeof module !== 'undefined') module.exports = { parseRules, buildDictionary, translate, paginate, wrapLines, wrapText, buildBrl, DEFAULT_STYLES, DEFAULT_PAGE, migrateStyles, normKey, pageNumberText, ABRAILLE, dotsOf, mirrorCode, flipCode };
