@@ -60,25 +60,50 @@ h3 small { text-transform: none; letter-spacing: 0; }
 #ribbon button { border-left: 5px solid var(--c, #888); padding: 3px 9px; font-size: 13px; }
 #ribbon button.on { background: color-mix(in srgb, var(--c) 16%, var(--panel)); outline: 2px solid var(--c); }
 #editor { background: var(--bg); }
-#blocks { padding: 14px 10px 40vh; background: var(--bg); }
-#blocks .sheet, #blocks { display: block; }
-.block { position: relative; display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 2px 16px; max-width: 1180px; margin: 0 auto; padding: 10px 22px 10px 10px; background: var(--panel); border-left: 1px solid var(--line); border-right: 1px solid var(--line); border-top: 0; border-bottom: 0; border-radius: 0; }
-.block:first-child { border-top: 1px solid var(--line); border-radius: 8px 8px 0 0; padding-top: 22px; }
-.block:last-child { border-bottom: 1px solid var(--line); border-radius: 0 0 8px 8px; padding-bottom: 22px; }
-.block:first-child:last-child { border-radius: 8px; }
-.block::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 4px; background: var(--c, #888); border-radius: 2px; opacity: .55; }
-.block.sel::before { opacity: 1; width: 5px; }
-.block.sel { background: color-mix(in srgb, var(--c) 4%, var(--panel)); }
-.block select { width: 100%; border: 0; background: transparent; font-size: 12px; font-weight: 600; color: var(--c); padding: 4px 0 0 6px; opacity: .75; align-self: start; }
-.block.sel select, .block select:hover { opacity: 1; }
-.block textarea { width: 100%; resize: none; overflow: hidden; min-height: 44px; border: 0; background: transparent; font-size: var(--efs, 20px); line-height: 1.6; padding: 2px 4px; outline: none; font-family: Georgia, 'Times New Roman', serif; }
-.block textarea:focus { background: transparent; }
-.block .tools { position: absolute; right: 8px; top: 4px; display: none; gap: 3px; }
+/* ---- the page view: one 34-cell wide "sheet", paragraphs drawn exactly as they will be written ---- */
+#blocks { --efs: 16px; --cols: 34; --cell: calc(var(--efs) * 1.05); --lh: calc(var(--efs) * 1.8); --paperW: calc(var(--cell) * var(--cols) + 60px);
+  padding: 18px 14px 45vh; background: var(--bg); overflow: auto; }
+.block { position: relative; display: grid; grid-template-columns: minmax(170px, 1fr) var(--paperW) minmax(120px, 1fr); width: 100%; min-width: calc(var(--paperW) + 290px); }
+.block .left { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; padding-right: 12px; min-width: 0; }
+.block .left select { max-width: 100%; border: 0; background: transparent; font-size: 12px; font-weight: 600; color: var(--c); opacity: .8; text-align-last: right; padding: 0 2px; line-height: var(--lh); height: var(--lh); }
+.block.sel .left select, .block .left select:hover, .block .left select:focus { opacity: 1; }
+.block .right { padding-left: 10px; position: relative; }
+.block .right .tools { display: none; gap: 3px; margin-top: 2px; }
 .block:hover .tools, .block.sel .tools { display: flex; }
 .block .tools button { padding: 0 7px; font-size: 12px; line-height: 20px; }
-.block .chips { grid-column: 2 / 3; display: flex; flex-wrap: wrap; gap: 4px; }
-.block .chips:empty { display: none; }
-@media (max-width: 760px) { .block { grid-template-columns: 1fr; } .block .chips { grid-column: 1; } }
+/* the words without a sign of the paragraph you are in: floating beside the page, so they never push the lines apart */
+.block .chips { display: none; position: absolute; top: 34px; left: 10px; right: 0; z-index: 3; flex-wrap: wrap; gap: 4px; max-height: 55vh; overflow: auto; }
+.block.sel .chips { display: flex; }
+.block .chips:empty { display: none !important; }
+.pg { position: relative; background: var(--panel); padding: 0 12px 0 48px; border-left: 1px solid var(--line); border-right: 1px solid var(--line); font-family: Georgia, 'Times New Roman', serif; font-size: var(--efs); }
+.block:first-child .pg { border-top: 1px solid var(--line); padding-top: 18px; border-radius: 3px 3px 0 0; }
+.block:last-child .pg { border-bottom: 1px solid var(--line); padding-bottom: 28px; border-radius: 0 0 3px 3px; }
+.block:first-child:last-child .pg { border-radius: 3px; }
+.pg::before { content: ''; position: absolute; left: -1px; top: 0; bottom: 0; width: 3px; background: var(--c, #888); opacity: .35; }
+.block.sel .pg::before { opacity: 1; width: 4px; }
+.block.sel .pg { background: color-mix(in srgb, var(--c) 5%, var(--panel)); }
+.block.sel { z-index: 5; }
+.body { position: relative; }
+.ln { position: relative; display: block; min-height: var(--lh); line-height: var(--lh); white-space: nowrap; }
+.ln::before { content: attr(data-n); position: absolute; left: -40px; width: 28px; text-align: right; font: 10px/var(--lh) Consolas, 'Courier New', monospace; color: var(--muted); opacity: .55; user-select: none; }
+.ln.ctr { text-align: center; }
+.ln .t { display: inline-block; white-space: nowrap; }
+.ln .t .bad { color: var(--bad); text-decoration: underline wavy; text-underline-offset: 3px; }
+.ln .t .skip { color: var(--muted); }
+.ln.deco { height: var(--lh); white-space: nowrap; overflow: hidden; }
+.ln.deco .dc { display: inline-block; width: var(--cell); text-align: center; font-family: 'MEPSBraille', monospace; font-size: calc(var(--efs) * 1.1); }
+.ln.ph, .ln.nout, .ln.pbk { color: var(--muted); font-style: italic; }
+.ln.nout .t { color: var(--bad); font-style: normal; }
+.ln.nout em { font-size: .8em; }
+.ln.pbk { text-align: center; letter-spacing: .1em; }
+.fmt { cursor: text; outline: none; }
+.fmt:focus-visible { box-shadow: 0 0 0 2px var(--brand); border-radius: 3px; }
+.block .body textarea { display: none; width: 100%; resize: none; overflow: hidden; border: 0; background: transparent; padding: 0; margin: 0; font: inherit; line-height: var(--lh); outline: none; min-height: var(--lh); color: inherit; }
+.block.editing .body textarea { display: block; }
+.block.editing .fmt { display: none; }
+.pgsep { position: relative; margin: 10px -12px 10px -48px; border-top: 2px dashed var(--line); height: 0; text-align: center; }
+.pgsep span { position: relative; top: -10px; background: var(--bg); color: var(--muted); font: 600 11px system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase; padding: 1px 12px; border-radius: 9px; border: 1px solid var(--line); }
+@media (max-width: 760px) { .ln::before { display: none; } }
 .chip { font-size: 12px; border-radius: 12px; padding: 1px 8px; border: 1px solid var(--bad); color: var(--bad); cursor: pointer; background: transparent; }
 .chip.sug { border-color: var(--brand); color: var(--brand); }
 .chip.next { border-color: var(--line); color: var(--muted); }
