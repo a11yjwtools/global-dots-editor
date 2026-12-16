@@ -25,8 +25,12 @@ const Local = {
   },
   async readText(path) { const f = await Local.getFile(path); return f ? await f.text() : null; },
   async write(path, data) {   // createWritable() swaps the file in only when closed, so a reader never sees half a file
+    await Local.ensureRW();
     const parts = path.split('/'), name = parts.pop(); const d = await Local.dir(parts.join('/'), true);
-    const w = await (await d.getFileHandle(name, { create: true })).createWritable(); await w.write(data); await w.close();
+    for (let attempt = 0; ; attempt++) {   // a file that is busy for a moment (antivirus, sync client, a colleague saving) is retried
+      try { const w = await (await d.getFileHandle(name, { create: true })).createWritable(); await w.write(data); await w.close(); return; }
+      catch (e) { if (attempt < 2 && (e.name === 'InvalidStateError' || e.name === 'NoModificationAllowedError')) { await new Promise(r => setTimeout(r, 500)); continue; } throw e; }
+    }
   },
   async list(path) { const out = []; try { const d = await Local.dir(path); for await (const [name, h] of d.entries()) out.push({ name, h }); } catch (e) { if (e.name !== 'NotFoundError') throw e; } return out; },
 
@@ -38,23 +42,25 @@ const Local = {
   },
   userRel() { return 'Projects/' + Local.safe(GD_USER || 'user'); },
 
-  async docxText(buf) {
-    const dv = new DataView(buf), u8 = new Uint8Array(buf); let i = u8.length - 22;
-    while (i >= 0 && dv.getUint32(i, true) !== 0x06054b50) i--; if (i < 0) throw new Error('This is not a valid .docx file');
-    const cnt = dv.getUint16(i + 10, true); let p = dv.getUint32(i + 16, true);
-    for (let n = 0; n < cnt && dv.getUint32(p, true) === 0x02014b50; n++) {
-      const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
-      if (new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nlen)) === 'word/document.xml') {
-        const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true), data = u8.subarray(start, start + csize);
-        const xmlBytes = method === 0 ? data : new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
-        let x = new TextDecoder().decode(xmlBytes).replace(/<\/w:p>/g, '\n').replace(/<w:tab\/>/g, '\t').replace(/<w:br[^>]*\/>/g, '\n').replace(/<[^>]+>/g, '');
-        x = x.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
-        return x.replace(/\n{3,}/g, '\n\n').trim();
-      }
-      p += 46 + nlen + elen + clen;
-    }
-    throw new Error('No text found in this .docx file');
+  /* plain-language reason for a file-system error */
+  explain(e) {
+    const n = e && e.name, m = (e && e.message) || String(e), where = Local.root ? '“' + Local.root.name + '”' : 'the folder';
+    if (n === 'NotAllowedError' || n === 'SecurityError') return `The browser no longer allows this page to write in ${where}. (Browsers forget this permission after a while, or when the folder is protected.)\n\nClick “Allow access again”. If that does not help, choose another folder.`;
+    if (n === 'NotFoundError') return `${where} cannot be found. It may have been moved, renamed or deleted, or the network drive is not connected.\n\nReconnect the drive, or choose another folder.`;
+    if (n === 'NoModificationAllowedError' || n === 'InvalidStateError') return `A file in ${where} is locked or read-only (for example it is open in another program, or you have no “Modify” permission on the shared folder).\n\nClose it in the other program or ask for Modify permission, then try again.`;
+    if (n === 'QuotaExceededError') return `There is not enough free space for ${where}.`;
+    return m + (n ? '  (' + n + ')' : '');
   },
+  /* may we write? If the browser has taken the permission back, ask for it again (works right after a click) */
+  async ensureRW() {
+    if (!Local.root || !Local.root.queryPermission) return;
+    let st = await Local.root.queryPermission({ mode: 'readwrite' });
+    if (st !== 'granted') { try { st = await Local.root.requestPermission({ mode: 'readwrite' }); } catch { } }
+    if (st !== 'granted') { const e = new Error('permission'); e.name = 'NotAllowedError'; throw e; }
+  },
+  async regrant() { try { return (await Local.root.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch { return false; } },
+
+  async docxText(buf) { return (await readDocx(buf)).map(x => x.text).join('\n'); },
 
   async download(name, kind) {
     const f = await Local.getFile(`${Local.userRel()}/${Local.safe(name)}/${Local.safe(name)}.${kind}`); if (!f) throw new Error('File not found');
@@ -149,7 +155,7 @@ const Local = {
         }
         default: return R('Unknown API', 404, TXT);
       }
-    } catch (e) { return R(String(e && e.message || e), 500, TXT); }
+    } catch (e) { return R(Local.explain(e), 500, TXT); }
   }
 };
 
@@ -185,7 +191,7 @@ async function connectFolder() {
       text.textContent = 'Choose the folder where your projects will be saved (for example a shared team folder such as \\\\server\\share\\GlobalDots). The dictionary additions, styles and knowledge documents are kept there too. You choose it only once: the editor remembers it, and you can change it later in Options.';
       again.hidden = true; pick.textContent = 'Choose folder…'; pick.className = 'primary';
     }
-    pick.onclick = async () => { try { await done(await showDirectoryPicker({ id: 'gd-shared', mode: 'readwrite' })); } catch (e) { if (e.name !== 'AbortError') msg.textContent = e.message; } };
+    pick.onclick = async () => { try { await done(await showDirectoryPicker({ id: 'gd-shared', mode: 'readwrite' })); } catch (e) { if (e.name !== 'AbortError') msg.textContent = (e.name === 'SecurityError' || /system files|not allowed/i.test(e.message)) ? 'The browser does not allow this folder (for example Desktop, Documents, Downloads, your user folder or a whole drive). Create a sub-folder there, such as “Global Dots”, and choose that one.' : e.message; } };
     d.showModal(); (saved ? again : pick).focus();
   });
 }

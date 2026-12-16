@@ -364,8 +364,18 @@ async function ensureName() {
 function setName(n) { S.name = n.replace(/[\\/:*?"<>|]/g, '_').trim(); $('#projName').textContent = S.name || 'Untitled project'; document.title = (S.name ? S.name + ' – ' : '') + 'Global Dots Editor'; }
 async function saveProject(quiet) {
   if (!(await ensureName())) return false;
-  try { await API.post('/api/project?name=' + encodeURIComponent(S.name), projectData()); await trainModel(); S.dirty = false; $('#saveState').textContent = '✓ saved ' + new Date().toLocaleTimeString(); if (!quiet) toast('Project saved'); return true; }
-  catch (e) { $('#saveState').textContent = '⚠ not saved'; message('Could not save', e.message); return false; }
+  try { await API.post('/api/project?name=' + encodeURIComponent(S.name), projectData()); try { await trainModel(); } catch { } S.dirty = false; S.saveWarned = false; $('#saveState').textContent = '✓ saved ' + new Date().toLocaleTimeString(); if (!quiet) toast('Project saved'); return true; }
+  catch (e) { return saveFailed(e, quiet); }
+}
+async function saveFailed(e, quiet) {
+  $('#saveState').textContent = '⚠ not saved';
+  if (quiet) { if (!S.saveWarned) { S.saveWarned = true; toast('⚠ Could not save automatically - click Save to see why'); } return false; }   // automatic saves never interrupt your typing
+  if (!FOLDER) { message('Could not save', e.message); return false; }
+  const r = await message('Could not save in your folder', e.message, [['Close', 'close'], ['Allow access again', 'allow'], ['Choose another folder…', 'pick', true]]);
+  if (r === 'allow') { if (await Local.regrant()) return saveProject(false); return saveFailed(new Error('The permission was not given.')); }
+  if (r === 'pick') { let h; try { h = await showDirectoryPicker({ id: 'gd-shared', mode: 'readwrite' }); } catch (x) { if (x.name !== 'AbortError') message('Could not open the folder', x.message); return false; }
+    await Local.use(h); await Local.kvSet('root', h); S.settings.machine = h.name; renderGeneral(); return saveProject(false); }   // the project stays open and is saved in the new folder
+  return false;
 }
 async function newProject() {
   if (S.dirty && S.name && !(await saveProject(true))) return;
@@ -392,16 +402,31 @@ async function loadProject(name) {
   } catch (e) { message('Could not open', e.message); }
 }
 function importText() {
-  const inp = el('input', { type: 'file', accept: '.txt,.text', onchange: async () => {
-    const f = inp.files[0]; if (!f) return; const t = await f.text(); const byName = Object.fromEntries(S.styles.map(s => [s.name.toLowerCase(), s.id]));
-    const nb = t.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => { const m = /^\{([^}]+)\}\s*(.*)$/.exec(l); return m && byName[m[1].toLowerCase()] ? newBlock(byName[m[1].toLowerCase()], m[2]) : newBlock('paragraph', m ? m[2] : l); });
-    if (!nb.length) return; if (!S.name && S.blocks.length === 2 && !S.blocks.some(b => b.text)) S.blocks = []; S.blocks.push(...nb); S.sel = 0; changed(); renderBlocks(); toast(`Imported ${nb.length} blocks`);
+  const inp = el('input', { type: 'file', multiple: true, accept: '.docx,.txt,.text,.md', onchange: async () => {
+    const byName = Object.fromEntries(S.styles.map(s => [s.name.toLowerCase(), s.id])), nb = []; let failed = 0;
+    for (const f of inp.files) {
+      try {
+        const buf = await f.arrayBuffer(), ext = (/\.([^.]+)$/.exec(f.name) || [, ''])[1].toLowerCase();
+        if (ext === 'docx' || ext === 'docm' || ext === 'dotx') {
+          // Word: the Title and Heading styles of the document become Title / Subheading; everything else is a New Paragraph
+          (await readDocx(buf)).forEach(p => nb.push(newBlock(p.kind === 'title' ? 'title' : p.kind === 'heading' ? 'subheading' : 'paragraph', p.text)));
+        } else if (ext === 'doc' || ext === 'rtf' || ext === 'odt' || ext === 'pdf') {
+          throw new Error(ext === 'pdf' ? 'PDF files cannot be imported. Copy the text from the PDF and paste it into the editor, or save the original as .docx.'
+            : 'Files of type .' + ext + ' cannot be read. Open it in Word and use File > Save As > “Word Document (.docx)”, then import that file.');
+        } else {
+          // text file: "{Style} text" lines keep their style; any other line is a New Paragraph
+          decodeText(buf).split(/\r?\n/).map(l => l.trim()).filter(Boolean).forEach(l => { const m = /^\{([^}]+)\}\s*(.*)$/.exec(l); nb.push(m && byName[m[1].toLowerCase()] ? newBlock(byName[m[1].toLowerCase()], m[2]) : newBlock('paragraph', m ? m[2] : l)); });
+        }
+      } catch (e) { failed++; await message('Could not import ' + f.name, e.message); }
+    }
+    if (!nb.length) return;
+    if (!S.name && S.blocks.length === 2 && !S.blocks.some(b => b.text)) S.blocks = []; S.blocks.push(...nb); S.sel = 0; changed(); renderBlocks(); toast(`Imported ${nb.length} paragraph${nb.length > 1 ? 's' : ''}`);
   } }); inp.click();
 }
 async function exportBrl() {
   if (!(await ensureName())) return;
   relayout(); const unk = allUnknown();
-  if (unk.length) { const r = await message('Words without a sign', `These words are not in the dictionary and will appear as [WORD] in the .brl:\n\n${unk.map(u => '• ' + u.word).join('\n')}\n\nExport anyway?`, [['Go back', 'cancel'], ['Export anyway', 'ok', true]]); if (r !== 'ok') return; }
+  if (unk.length) { const r = await message('Words without a sign', `These words are not in the dictionary and will be LEFT OUT of the .brl (nothing is written for them):\n\n${unk.map(u => '• ' + u.word).join('\n')}\n\nExport anyway?`, [['Go back', 'cancel'], ['Export anyway', 'ok', true]]); if (r !== 'ok') return; }
   const brl = buildBrl(S.layout, S.page);
   try {
     await saveProject(true);
@@ -633,13 +658,14 @@ function pvState() {
   b.setAttribute('aria-label', on ? 'Preview window is open. Press to bring it to the front.' : 'Preview window is closed. Press to open it.');
 }
 function pvClosed() { PV.win = null; pvState(); setStatus('The preview window was closed. Click “Preview window” at the bottom right (or press Alt+P) to open it again.'); }
-function pvOpen() {
+function pvOpen(auto) {
   if (pvActive()) { try { PV.win.focus(); } catch { } return true; }
   PV.tried = true;
   if (!PV.ch) { message('Not supported', 'This browser cannot open a synchronized preview window. Please use Microsoft Edge or Google Chrome.'); return false; }
   let f = {}; try { f = JSON.parse(localStorage.getItem('gdPopBounds') || '{}'); } catch { }
   const feat = `popup=yes,width=${f.w > 300 ? f.w : 900},height=${f.h > 300 ? f.h : 900}` + (Number.isFinite(f.x) && Number.isFinite(f.y) ? `,left=${f.x},top=${f.y}` : '');
   PV.win = window.open('preview.html', 'gdPreview', feat);
+  if (!PV.win && auto === true) { pvState(); setStatus('The preview window was blocked by the browser. Allow pop-ups for this site, then press Alt+P.'); return false; }
   if (!PV.win) { pvState(); message('The preview window was blocked', 'Your browser blocked the pop-up window. Allow pop-ups for this site (icon at the right end of the address bar), then press Alt+P or click “Preview window” at the bottom right.'); return false; }
   pvState(); setTimeout(() => { try { window.focus(); } catch { } }, 250);   // give the keyboard back to the text
   return true;
@@ -655,9 +681,9 @@ try { if (typeof BroadcastChannel !== 'undefined') {
 } } catch { PV.ch = null; }
 setInterval(() => { if (PV.win && PV.win.closed) pvClosed(); }, 1000);
 window.addEventListener('pagehide', () => { if (pvActive()) try { PV.win.close(); } catch { } });
-$('#bPreviewChip').onclick = pvOpen; $('#bPreviewOpen').onclick = () => { $('#dlgOptions').close(); pvOpen(); };
+$('#bPreviewChip').onclick = () => pvOpen(); $('#bPreviewOpen').onclick = () => { $('#dlgOptions').close(); pvOpen(); };
 /* the first click after the editor has started opens the preview window (browsers only allow a window to open after a click) */
-document.addEventListener('click', () => { if (PV.armed && !PV.tried && !pvActive()) pvOpen(); }, true);
+document.addEventListener('click', e => { if (PV.armed && !PV.tried && !pvActive() && e.target.closest && e.target.closest('#blocks, #ribbon')) pvOpen(true); }, true);
 pvState();
 
 /* ---- text size in the editor ---- */

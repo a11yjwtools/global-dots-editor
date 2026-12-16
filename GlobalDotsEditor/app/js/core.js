@@ -78,7 +78,7 @@ function translate(text, dict) {
   const toks = tokenizeSource(String(text).replace(/ /g, ' '));
   const units = [], unknown = [];
   const add = (t, extra) => units.push(Object.assign({ text: t, gb: t.startsWith(NBSP), ga: t.endsWith(NBSP) }, extra));
-  const unk = (word, type) => { add('[' + word.toUpperCase() + ']', { bad: true }); if (!unknown.some(u => u.word.toLowerCase() === word.toLowerCase())) unknown.push({ word, type }); };
+  const unk = (word, type) => { /* no sign = nothing is written; the word is only reported in `unknown` */ if (!unknown.some(u => u.word.toLowerCase() === word.toLowerCase())) unknown.push({ word, type }); };
   const isNum = k => k && k.t === 'n';
   let i = 0;
   while (i < toks.length) {
