@@ -206,7 +206,7 @@ function renderBlocks() {
   S.blocks.forEach((b, i) => host.append(blockEl(b, i)));
   relayout(); refreshFormat(true);
   S.blocks.forEach((b, i) => updateChips(i));
-  host.scrollTop = top;
+  host.scrollTop = top; paintRange();
 }
 function blockEl(b, i) {
   const st = getStyle(b.style);
@@ -221,6 +221,12 @@ function blockEl(b, i) {
   ta.addEventListener('keydown', e => blockKey(e, i, ta));
   ta.addEventListener('paste', e => {
     const t = (e.clipboardData || window.clipboardData).getData('text');
+    const sty = Object.fromEntries(S.styles.map(x => [x.name.toLowerCase(), x.id])), lines = t.split(/\r?\n/).map(x => x.trim()).filter(Boolean), tagged = lines.map(l => /^\{([^}]+)\}\s?(.*)$/.exec(l));
+    if (lines.length && tagged.every(m => m && sty[m[1].toLowerCase()])) {   // "{Style} text" lines (copied from this editor): the paragraphs come back with their styles
+      e.preventDefault(); const nb = tagged.map(m => newBlock(sty[m[1].toLowerCase()], m[2]));
+      if (!b.text.trim()) S.blocks.splice(i, 1, ...nb); else S.blocks.splice(i + 1, 0, ...nb);
+      S.sel = S.blocks.indexOf(nb[nb.length - 1]); changed(); renderBlocks(); focusBlock(S.sel, 'end'); return;
+    }
     if (/\r?\n/.test(t.trim())) { e.preventDefault(); const parts = t.split(/\r?\n/).map(s => s.trim()).filter(Boolean); const s0 = ta.selectionStart, s1 = ta.selectionEnd; ta.value = ta.value.slice(0, s0) + parts[0] + ta.value.slice(s1); b.text = ta.value; parts.slice(1).forEach((p, k) => S.blocks.splice(i + 1 + k, 0, newBlock(b.style, p))); changed(); renderBlocks(); focusBlock(i + parts.length - 1); }
   });
   // the paragraph as it will be written: shown until you click it (then it turns into the edit box)
@@ -337,9 +343,12 @@ function fitLines(list) {   // a line whose words are wider than the braille lin
 }
 function autosize(ta) { if (!ta) return; ta.style.height = 'auto'; ta.style.height = Math.max(32, ta.scrollHeight + 2) + 'px'; }
 function blockKey(e, i, ta) {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); insertBlock(i + 1, S.blocks[i].style, ta.value.slice(ta.selectionStart)); if (ta.selectionStart < ta.value.length) { S.blocks[i].text = ta.value.slice(0, ta.selectionStart); } renderBlocks(); focusBlock(i + 1, 0); changed(); }
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); const rest = ta.value.slice(ta.selectionStart); S.blocks[i].text = ta.value.slice(0, ta.selectionStart); insertBlock(i + 1, S.blocks[i].style, rest); focusBlock(i + 1, 0); }
   else if (e.key === 'Enter') e.preventDefault();
   else if (e.key === 'Backspace' && !ta.value && S.blocks.length > 1) { e.preventDefault(); deleteBlock(i); focusBlock(Math.max(0, i - 1), 'end'); }
+  else if (e.shiftKey && !e.ctrlKey && e.key === 'ArrowDown' && ta.selectionEnd === ta.value.length && i < S.blocks.length - 1) { e.preventDefault(); selectRange(i, i + 1); }
+  else if (e.shiftKey && !e.ctrlKey && e.key === 'ArrowUp' && ta.selectionStart === 0 && i > 0) { e.preventDefault(); selectRange(i, i - 1); }
+  else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'a' && (!ta.value || (ta.selectionStart === 0 && ta.selectionEnd === ta.value.length)) && S.blocks.length > 1) { e.preventDefault(); selectRange(0, S.blocks.length - 1); }
   else if (e.key === 'ArrowUp' && ta.selectionStart === 0 && i > 0) { e.preventDefault(); focusBlock(i - 1, 'end'); }
   else if (e.key === 'ArrowDown' && ta.selectionStart === ta.value.length && i < S.blocks.length - 1) { e.preventDefault(); focusBlock(i + 1, 0); }
 }
@@ -349,6 +358,71 @@ function selectBlock(i) {
   S.editingStyle = (S.blocks[i] || {}).style || S.editingStyle; renderPalette(); renderStyleForm(); highlight(i, false); renderAssistBlock(); renderAssistUnknown(); alignPreview(i, false);
   clearTimeout(selectBlock._t); selectBlock._t = setTimeout(() => { if (S.sel === i) { syncLock = 0; alignPreview(i, false); } }, 180);   // again after the browser has scrolled the text into view
 }
+/* ---- undo / redo (Ctrl+Z, Ctrl+Y): every edit of the text, a style or a paragraph move/delete; typing in bursts counts as one step ---- */
+const U = { stack: [], redo: [], cur: null, typing: false, t: 0, tb: -1, busy: false };
+function snapNow() { const a = document.activeElement; return { blocks: S.blocks.map(b => ({ id: b.id, style: b.style, text: b.text })), sel: S.sel, pos: a && a.tagName === 'TEXTAREA' && a.closest('#blocks') ? a.selectionStart : 0 }; }
+const sameSnap = (a, b) => a.blocks.length === b.blocks.length && a.blocks.every((x, k) => x.id === b.blocks[k].id && x.style === b.blocks[k].style && x.text === b.blocks[k].text);
+function undoReset() { U.stack = []; U.redo = []; U.cur = snapNow(); U.typing = false; }
+function undoCommit(typing) {
+  if (U.busy || !S.blocks.length) return; const cur = snapNow();
+  if (!U.cur) { U.cur = cur; return; }
+  if (sameSnap(U.cur, cur)) { U.cur.sel = cur.sel; U.cur.pos = cur.pos; return; }
+  const now = performance.now();
+  if (!(typing && U.typing && U.tb === S.sel && now - U.t < 1000)) { U.stack.push(U.cur); if (U.stack.length > 300) U.stack.shift(); }
+  U.cur = cur; U.typing = !!typing; U.tb = S.sel; U.t = now; U.redo = [];
+}
+function restoreSnap(sn) {
+  U.busy = true; try {
+    S.blocks = sn.blocks.map(b => ({ id: b.id, style: b.style, text: b.text })); S.sel = Math.max(0, Math.min(sn.sel, S.blocks.length - 1)); S.range = null; U.cur = sn; U.typing = false;
+    changed(); renderBlocks(); renderPalette(); focusBlock(S.sel, sn.pos);
+  } finally { U.busy = false; }
+}
+function undo() { if (!U.stack.length) { toast('Nothing to undo'); return; } U.redo.push(U.cur); restoreSnap(U.stack.pop()); toast('Undone'); }
+function redo() { if (!U.redo.length) { toast('Nothing to redo'); return; } U.stack.push(U.cur); restoreSnap(U.redo.pop()); toast('Redone'); }
+
+/* ---- several paragraphs selected at once: Shift+click, drag across paragraphs, Shift+Up/Down at the edge of a paragraph, Ctrl+A ---- */
+S.range = null; S.ra = 0; S.rf = 0;
+function paintRange() { const r = S.range; $$('#blocks .block').forEach((b, k) => b.classList.toggle('msel', !!r && k >= r.a && k <= r.b)); $('#blocks').classList.toggle('ranging', !!r); }
+function selectRange(anchor, focus) {
+  anchor = Math.max(0, Math.min(anchor, S.blocks.length - 1)); focus = Math.max(0, Math.min(focus, S.blocks.length - 1));
+  S.ra = anchor; S.rf = focus; S.range = { a: Math.min(anchor, focus), b: Math.max(anchor, focus) }; paintRange();
+  const host = $('#blocks'); host.tabIndex = -1; host.focus({ preventScroll: true }); try { getSelection().removeAllRanges(); } catch { }
+  const bl = blockAt(focus); if (bl) bl.scrollIntoView({ block: 'nearest' });
+  const n = S.range.b - S.range.a + 1; setStatus(`${n} paragraph${n > 1 ? 's' : ''} selected - Ctrl+C copy, Ctrl+X cut, Delete remove, Esc cancel`);
+}
+function clearRange() { if (!S.range) return; S.range = null; paintRange(); }
+const rangeText = () => S.blocks.slice(S.range.a, S.range.b + 1).map(b => `{${getStyle(b.style).name}} ${b.text}`).join('\r\n') + '\r\n';
+function deleteRange() {
+  if (!S.range) return; const { a, b } = S.range, n = b - a + 1; S.blocks.splice(a, n); if (!S.blocks.length) S.blocks = [newBlock('paragraph')];
+  S.range = null; S.sel = Math.min(a, S.blocks.length - 1); changed(); renderBlocks(); focusBlock(S.sel, 0); toast(`${n} paragraph${n > 1 ? 's' : ''} deleted (Ctrl+Z undoes)`);
+}
+(function () {
+  const host = $('#blocks'); let drag = null;
+  host.addEventListener('mousedown', e => {
+    const bl = e.target.closest('.block'); if (!bl || e.button !== 0) return; const i = +bl.dataset.i;
+    if (e.target.closest('.tools, select, button, .chips')) return;
+    if (e.shiftKey && i !== (S.range ? S.ra : S.sel)) { e.preventDefault(); selectRange(S.range ? S.ra : S.sel, i); return; }
+    clearRange(); drag = { i };
+  }, true);
+  document.addEventListener('mousemove', e => {
+    if (!drag || !(e.buttons & 1)) { if (drag && !(e.buttons & 1)) drag = null; return; }
+    const t = document.elementFromPoint(e.clientX, e.clientY), bl = t && t.closest && t.closest('#blocks .block'); if (!bl) return;
+    const j = +bl.dataset.i; if (j !== drag.i || S.range) { if (!S.range || S.rf !== j) selectRange(drag.i, j); }
+  });
+  document.addEventListener('mouseup', () => { drag = null; });
+  host.addEventListener('keydown', e => {
+    if (e.target !== host || !S.range) return;
+    const k = e.key;
+    if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); deleteRange(); }
+    else if (k === 'Escape') { e.preventDefault(); const i = S.rf; clearRange(); focusBlock(i, 'end'); }
+    else if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); const d = k === 'ArrowDown' ? 1 : -1; if (e.shiftKey) selectRange(S.ra, S.rf + d); else { const i = Math.max(0, Math.min(S.blocks.length - 1, S.rf + d)); clearRange(); focusBlock(i, d > 0 ? 0 : 'end'); } }
+    else if (e.ctrlKey && k.toLowerCase() === 'a') { e.preventDefault(); selectRange(0, S.blocks.length - 1); }
+    else if (e.ctrlKey || e.altKey || k === 'Shift' || k === 'Control' || k === 'Alt' || /^F\d+$/.test(k) || k === 'Tab') { /* shortcuts and Tab keep working */ }
+    else if (k === 'Enter' || k.length === 1) { e.preventDefault(); const i = S.rf; clearRange(); focusBlock(i, 'end'); }
+  });
+  document.addEventListener('copy', e => { if (!S.range || document.activeElement !== host) return; e.clipboardData.setData('text/plain', rangeText()); e.preventDefault(); toast('Copied ' + (S.range.b - S.range.a + 1) + ' paragraph(s)'); });
+  document.addEventListener('cut', e => { if (!S.range || document.activeElement !== host) return; e.clipboardData.setData('text/plain', rangeText()); e.preventDefault(); deleteRange(); });
+})();
 function insertBlock(at, style, text = '') { S.blocks.splice(at, 0, newBlock(style, text)); S.sel = at; changed(); renderBlocks(); focusBlock(at); }
 function deleteBlock(i) { if (S.blocks.length === 1) { S.blocks[0].text = ''; } else S.blocks.splice(i, 1); S.sel = Math.min(S.sel, S.blocks.length - 1); changed(); renderBlocks(); }
 function moveBlock(i, d) { const j = i + d; if (j < 0 || j >= S.blocks.length) return; [S.blocks[i], S.blocks[j]] = [S.blocks[j], S.blocks[i]]; S.sel = j; changed(); renderBlocks(); }
@@ -523,6 +597,7 @@ async function saveGlobalNow() { S.defaultStyles = cloneStyles(S.styles); S.glob
 function maybeSaveGlobal() { if (!S.linked || settingsSig() === globalSig) return; clearTimeout(globalTimer); globalTimer = setTimeout(() => saveGlobalNow().catch(() => { }), 500); }
 function updateAllState() { const e = $('#allState'); if (e) e.textContent = S.linked ? '✓ Shared by all projects. Any change you make here is saved for every project.' : 'These settings belong to this project only, until you save them for all projects.'; }
 function changed(typing) {
+  undoCommit(typing);
   maybeSaveGlobal();
   S.dirty = true; $('#saveState').textContent = '● unsaved';
   clearTimeout(changed._t);
@@ -598,7 +673,7 @@ async function newProject() {
   if (S.dirty && S.name && !(await saveProject(true))) return;
   if (S.dirty && !S.name && !(await message('Discard changes?', 'The current project has no name and has unsaved changes.', [['Cancel', 'cancel'], ['Discard', 'ok', true]]) === 'ok')) return;
   S.name = ''; S.blocks = [newBlock('title'), newBlock('paragraph')]; S.styles = (S.defaultStyles ? cloneStyles(S.defaultStyles) : cloneStyles(DEFAULT_STYLES)); migrateStyles(S.styles); S.page = { ...DEFAULT_PAGE, ...(S.linked && S.globalPage ? S.globalPage : {}), firstPageNumber: 1 }; S.projectRules = ''; S.sel = 0; S.editingStyle = 'main'; S.dirty = false;
-  setName(''); $('#saveState').textContent = ''; rebuildDict(); refreshAll(); focusBlock(0);
+  setName(''); $('#saveState').textContent = ''; rebuildDict(); refreshAll(); focusBlock(0); undoReset();
 }
 async function openProject() {
   const sel = $('#openCat'), row = $('#openCatRow'); let cats = [];
@@ -620,7 +695,7 @@ async function loadProject(name, cat) {
     S.styles = S.linked && S.defaultStyles ? cloneStyles(S.defaultStyles) : (j.styles && j.styles.length ? j.styles : cloneStyles(DEFAULT_STYLES));
     DEFAULT_STYLES.forEach(d => { if (!S.styles.some(s => s.id === d.id)) S.styles.push(cloneStyles([d])[0]); }); migrateStyles(S.styles);
     S.page = { ...DEFAULT_PAGE, ...(S.linked && S.globalPage ? S.globalPage : (j.page || {})), firstPageNumber: (j.page || {}).firstPageNumber || 1 }; S.projectRules = j.projectRules || ''; S.sel = 0; S.dirty = false;
-    setName(name); $('#saveState').textContent = '✓ opened'; rebuildDict(); S.editingStyle = S.blocks[0].style; refreshAll(); toast('Opened ' + name);
+    setName(name); $('#saveState').textContent = '✓ opened'; rebuildDict(); S.editingStyle = S.blocks[0].style; refreshAll(); undoReset(); toast('Opened ' + name);
   } catch (e) { message('Could not open', e.message); }
 }
 function importText() {
@@ -817,7 +892,7 @@ async function boot() {
   if (S.linked && S.globalPage) S.page = { ...DEFAULT_PAGE, ...S.globalPage, firstPageNumber: 1 };
   globalSig = settingsSig(); updateAllState();
   S.blocks = [newBlock('title'), newBlock('paragraph')];
-  rebuildDict(); refreshAll(); focusBlock(0);
+  rebuildDict(); refreshAll(); focusBlock(0); undoReset();
   const n = [...S.dict.words.keys()].length; setStatus(`Dictionary loaded: ${n} words/signs (${S.rulesSource})` + (FOLDER ? ` · folder: ${S.settings.machine}` : ''));
   if (FOLDER && !S.baseRules.trim()) offerRulesImport();
   if (FOLDER) {   // go back to the category you used last; the first time (or if it was removed) ask for one
@@ -1006,6 +1081,10 @@ $('#bLearned').onclick = () => {
 };
 $('#pages').addEventListener('click', e => { const r = e.target.closest('.row'); if (!r) return; const b = +r.dataset.b; if (b >= 0) { selectBlock(b); focusBlock(b); } });
 document.addEventListener('keydown', e => {
+  if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y') && !document.querySelector('dialog[open]')) {
+    const t = e.target, outside = t && t.closest && t.closest('input, select, textarea') && !t.closest('#blocks');   // other text boxes keep their own undo
+    if (!outside) { e.preventDefault(); if (e.key.toLowerCase() === 'y' || e.shiftKey) redo(); else undo(); return; }
+  }
   if (runStyleKey(e)) return;
   if (e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key)) { const st = S.styles[+e.key - 1]; if (st) { e.preventDefault(); applyStyle(st.id); } }
   else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(false); }
