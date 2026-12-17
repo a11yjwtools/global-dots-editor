@@ -796,7 +796,9 @@ function showOpt(name) {
   if (name === 'ask') renderKb(true);
 }
 function openOptions(name) { showOpt(name || S.opt || 'general'); const d = $('#dlgOptions'); if (!d.open) d.showModal(); }
+function renderTheme() { $$('#themeSeg button').forEach(b => { const on = b.dataset.t === gdTheme.get(); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); b.onclick = () => { gdTheme.set(b.dataset.t); renderTheme(); }; }); }
 function renderGeneral() {
+  renderTheme();
   const s = S.settings || {}, f = $('#optFolder'); f.textContent = '';
   if (FOLDER) f.append(el('div', {}, 'Working folder: ', el('b', {}, s.machine || '')), el('div', { class: 'note' }, 'Your projects are saved in: ' + (Local.root ? Local.root.name + '\\' + Local.userRel().replace('/', '\\') : (s.userFolder || ''))));
   else f.append(el('div', {}, 'Projects folder: ', el('b', {}, s.projectsDir || '')), el('div', { class: 'note' }, 'On the program PC this folder is changed in Settings.'));
