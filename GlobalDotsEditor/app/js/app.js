@@ -241,7 +241,7 @@ function blockEl(b, i) {
     el('button', { title: 'Insert block below', onclick: () => insertBlock(i + 1, b.style) }, '+'), el('button', { title: 'Delete block', onclick: () => deleteBlock(i) }, '✕'));
   const body = el('div', { class: 'body' }, fmt, ta);
   return el('div', { class: 'block' + (i === S.sel ? ' sel' : ''), style: `--c:${st.color}`, 'data-i': i },
-    el('div', { class: 'left' }, sel),
+    el('div', { class: 'left' }, el('div', { class: 'lrow' }, el('button', { class: 'selbtn', type: 'button', title: 'Select this paragraph. Click the handle of another paragraph to select everything in between, then Copy, Cut or Delete.', 'aria-label': 'Select paragraph ' + (i + 1), onmousedown: e => e.preventDefault(), onclick: () => { if (S.range && S.range.a === i && S.range.b === i) { clearRange(); focusBlock(i, 'end'); } else selectRange(S.range ? S.ra : i, i); } }, '☐'), sel)),
     el('div', { class: 'pg' }, el('div', { class: 'lead' }), body, el('div', { class: 'trail' })),
     el('div', { class: 'right' }, tools, el('div', { class: 'chips' })));
 }
@@ -382,7 +382,8 @@ function redo() { if (!U.redo.length) { toast('Nothing to redo'); return; } U.st
 
 /* ---- several paragraphs selected at once: Shift+click, drag across paragraphs, Shift+Up/Down at the edge of a paragraph, Ctrl+A ---- */
 S.range = null; S.ra = 0; S.rf = 0;
-function paintRange() { const r = S.range; $$('#blocks .block').forEach((b, k) => b.classList.toggle('msel', !!r && k >= r.a && k <= r.b)); $('#blocks').classList.toggle('ranging', !!r); }
+function paintRange() { const r = S.range; const bar = $('#selBar'); if (bar) { bar.hidden = !r; if (r) $('#selCount').textContent = (r.b - r.a + 1) + ' paragraph' + (r.b > r.a ? 's' : '') + ' selected'; }
+  $$('#blocks .block .selbtn').forEach((b, k) => { const on = !!r && k >= r.a && k <= r.b; b.textContent = on ? '☑' : '☐'; }); $$('#blocks .block').forEach((b, k) => b.classList.toggle('msel', !!r && k >= r.a && k <= r.b)); $('#blocks').classList.toggle('ranging', !!r); }
 function selectRange(anchor, focus) {
   anchor = Math.max(0, Math.min(anchor, S.blocks.length - 1)); focus = Math.max(0, Math.min(focus, S.blocks.length - 1));
   S.ra = anchor; S.rf = focus; S.range = { a: Math.min(anchor, focus), b: Math.max(anchor, focus) }; paintRange();
@@ -391,11 +392,19 @@ function selectRange(anchor, focus) {
   const n = S.range.b - S.range.a + 1; setStatus(`${n} paragraph${n > 1 ? 's' : ''} selected - Ctrl+C copy, Ctrl+X cut, Delete remove, Esc cancel`);
 }
 function clearRange() { if (!S.range) return; S.range = null; paintRange(); }
+function copyRange(cut) {
+  if (!S.range) return; const txt = rangeText(), n = S.range.b - S.range.a + 1;
+  const done = () => { toast((cut ? 'Cut ' : 'Copied ') + n + ' paragraph' + (n > 1 ? 's' : '')); if (cut) deleteRange(); };
+  const fallback = () => { const t = el('textarea', { style: 'position:fixed;left:-999px;top:0' }); t.value = txt; document.body.append(t); t.select(); let ok = false; try { ok = document.execCommand('copy'); } catch { } t.remove(); ok ? done() : message('Could not copy', 'Your browser did not allow copying. Press Ctrl+C instead.'); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, fallback); else fallback();
+}
 const rangeText = () => S.blocks.slice(S.range.a, S.range.b + 1).map(b => `{${getStyle(b.style).name}} ${b.text}`).join('\r\n') + '\r\n';
 function deleteRange() {
   if (!S.range) return; const { a, b } = S.range, n = b - a + 1; S.blocks.splice(a, n); if (!S.blocks.length) S.blocks = [newBlock('paragraph')];
   S.range = null; S.sel = Math.min(a, S.blocks.length - 1); changed(); renderBlocks(); focusBlock(S.sel, 0); toast(`${n} paragraph${n > 1 ? 's' : ''} deleted (Ctrl+Z undoes)`);
 }
+$('#selCopy').onclick = () => copyRange(false); $('#selCut').onclick = () => copyRange(true); $('#selDel').onclick = deleteRange;
+$('#selNone').onclick = () => { const i = S.rf; clearRange(); focusBlock(i, 'end'); };
 (function () {
   const host = $('#blocks'); let drag = null;
   host.addEventListener('mousedown', e => {
@@ -411,7 +420,7 @@ function deleteRange() {
   });
   document.addEventListener('mouseup', () => { drag = null; });
   host.addEventListener('keydown', e => {
-    if (e.target !== host || !S.range) return;
+    if (!S.range || (e.target !== host)) return;
     const k = e.key;
     if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); deleteRange(); }
     else if (k === 'Escape') { e.preventDefault(); const i = S.rf; clearRange(); focusBlock(i, 'end'); }
@@ -420,8 +429,9 @@ function deleteRange() {
     else if (e.ctrlKey || e.altKey || k === 'Shift' || k === 'Control' || k === 'Alt' || /^F\d+$/.test(k) || k === 'Tab') { /* shortcuts and Tab keep working */ }
     else if (k === 'Enter' || k.length === 1) { e.preventDefault(); const i = S.rf; clearRange(); focusBlock(i, 'end'); }
   });
-  document.addEventListener('copy', e => { if (!S.range || document.activeElement !== host) return; e.clipboardData.setData('text/plain', rangeText()); e.preventDefault(); toast('Copied ' + (S.range.b - S.range.a + 1) + ' paragraph(s)'); });
-  document.addEventListener('cut', e => { if (!S.range || document.activeElement !== host) return; e.clipboardData.setData('text/plain', rangeText()); e.preventDefault(); deleteRange(); });
+  const ours = () => S.range && !(document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) && !document.querySelector('dialog[open]');
+  document.addEventListener('copy', e => { if (!ours()) return; e.clipboardData.setData('text/plain', rangeText()); e.preventDefault(); toast('Copied ' + (S.range.b - S.range.a + 1) + ' paragraph(s)'); });
+  document.addEventListener('cut', e => { if (!ours()) return; e.clipboardData.setData('text/plain', rangeText()); e.preventDefault(); deleteRange(); });
 })();
 function insertBlock(at, style, text = '') { S.blocks.splice(at, 0, newBlock(style, text)); S.sel = at; changed(); renderBlocks(); focusBlock(at); }
 function deleteBlock(i) { if (S.blocks.length === 1) { S.blocks[0].text = ''; } else S.blocks.splice(i, 1); S.sel = Math.min(S.sel, S.blocks.length - 1); changed(); renderBlocks(); }
@@ -986,7 +996,7 @@ function pvOpen(auto) {
   if (!PV.ch) { message('Not supported', 'This browser cannot open a synchronized preview window. Please use Microsoft Edge or Google Chrome.'); return false; }
   let f = {}; try { f = JSON.parse(localStorage.getItem('gdPopBounds') || '{}'); } catch { }
   const feat = `popup=yes,width=${f.w > 300 ? f.w : 900},height=${f.h > 300 ? f.h : 900}` + (Number.isFinite(f.x) && Number.isFinite(f.y) ? `,left=${f.x},top=${f.y}` : '');
-  PV.win = window.open('preview.html', 'gdPreview', feat);
+  PV.win = window.open('preview.html?v=20261217c', 'gdPreview', feat);
   if (!PV.win && auto === true) { pvState(); setStatus('The preview window was blocked by the browser. Allow pop-ups for this site, then press Alt+P.'); return false; }
   if (!PV.win) { pvState(); message('The preview window was blocked', 'Your browser blocked the pop-up window. Allow pop-ups for this site (icon at the right end of the address bar), then press Alt+P or click “Preview window” at the bottom right.'); return false; }
   pvState(); setTimeout(() => { try { window.focus(); } catch { } }, 250);   // give the keyboard back to the text
@@ -1085,6 +1095,7 @@ document.addEventListener('keydown', e => {
     const t = e.target, outside = t && t.closest && t.closest('input, select, textarea') && !t.closest('#blocks');   // other text boxes keep their own undo
     if (!outside) { e.preventDefault(); if (e.key.toLowerCase() === 'y' || e.shiftKey) redo(); else undo(); return; }
   }
+  if (S.range && !document.querySelector('dialog[open]') && (e.key === 'Delete' || e.key === 'Escape') && (e.target === document.body || (e.target.closest && e.target.closest('#selBar')))) { e.preventDefault(); if (e.key === 'Delete') deleteRange(); else $('#selNone').click(); return; }
   if (runStyleKey(e)) return;
   if (e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key)) { const st = S.styles[+e.key - 1]; if (st) { e.preventDefault(); applyStyle(st.id); } }
   else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(false); }
