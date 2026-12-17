@@ -150,21 +150,22 @@ function decoLine(d, cols) {
 /** Wrap pieces of code into lines of at most `cols` cells. Returns [{ text, ind, center, from, to, cont }]:
  *  text = the finished line (indent / centring applied), from..to = which pieces are on it, cont = continuation of a very long piece. */
 function wrapLines(chunks, first, rest, cols, center) {
-  const lines = []; let cur = '', ind = first, from = -1, to = -1, cont = false;
-  const flush = () => { lines.push({ text: cur, ind, from, to, cont }); cur = ''; ind = rest; from = -1; cont = false; };
+  const lines = []; let cur = '', ind = first, from = -1, to = -1, cont = false, ws = [];
+  const flush = () => { lines.push({ text: cur, ind, from, to, cont, ws }); cur = ''; ind = rest; from = -1; cont = false; ws = []; };
   chunks.forEach((c0, k) => {
     let c = c0, again = false;
     for (;;) {
       const avail = Math.max(1, center ? cols : cols - ind);
-      if (!cur) { from = k; to = k; cont = again; if (c.length <= avail) { cur = c; break; } cur = c.slice(0, avail); c = c.slice(avail); flush(); again = true; continue; }
-      if (cur.length + 1 + c.length <= avail) { cur += ' ' + c; to = k; break; }
+      if (!cur) { from = k; to = k; cont = again; ws = [{ k, a: 0, b: Math.min(c.length, avail) }]; if (c.length <= avail) { cur = c; break; } cur = c.slice(0, avail); c = c.slice(avail); flush(); again = true; continue; }
+      if (cur.length + 1 + c.length <= avail) { ws.push({ k, a: cur.length + 1, b: cur.length + 1 + c.length }); cur += ' ' + c; to = k; break; }
       flush();
     }
   });
-  if (cur) lines.push({ text: cur, ind, from, to, cont });
+  if (cur) lines.push({ text: cur, ind, from, to, cont, ws });
   return lines.map(l => {
     const t = l.text.replace(/\u00a0/g, ' ');
-    return Object.assign(l, { center: !!center, text: center ? ' '.repeat(Math.max(0, Math.floor((cols - t.length) / 2))) + t : ' '.repeat(l.ind) + t });
+    const off = center ? Math.max(0, Math.floor((cols - t.length) / 2)) : l.ind;
+    return Object.assign(l, { center: !!center, off, text: ' '.repeat(off) + t });
   });
 }
 function wrapText(code, first, rest, cols, center) { return wrapLines(code.split(' ').filter(Boolean), first, rest, cols, center).map(l => l.text); }
@@ -191,6 +192,10 @@ function paginate(blocks, styles, S) {
     if (ln.cont) return { src: '…', ss: ch[ln.from].ns };
     const s = ln.from === 0 ? 0 : ch[ln.from].s, e = ch[ln.to].ns, raw = text.slice(s, e);
     return { src: raw.trim(), ss: s + (raw.length - raw.trimStart().length) };
+  };
+  const wordsOf = (blk, ln) => {   // [{ s, e, a, b }]: this word came from source characters s..e and is written in columns a..b of the line
+    const ch = blk.chunks; if (!ch || !ln.ws) return undefined;
+    return ln.ws.filter(w => ch[w.k]).map(w => ({ s: w.k === 0 ? 0 : ch[w.k].s, e: ch[w.k].ns, a: w.a + ln.off, b: w.b + ln.off }));
   };
   const isBox = b => { const s = styleOf(b); return !!s.box && !s.pageBreak; };
   const segs = [];                                         // [from, to] block ranges; a run of box paragraphs is one segment
@@ -232,7 +237,7 @@ function paginate(blocks, styles, S) {
     pages: pages.map((items, pi) => {
       const rows = items.map(it => {
         const row = { text: it.s.padEnd(cols).slice(0, cols), b: it.t === 'sp' ? -1 : it.b, t: it.t, ib: it.b };   // t = kind of line, ib = the paragraph it belongs to
-        if (it.t === 'text') { row.ind = it.ln.ind; row.center = it.ln.center; row.cells = it.ln.text.trim().length; Object.assign(row, srcOf(it.blk, it.ln) || {}); }
+        if (it.t === 'text') { row.ind = it.ln.ind; row.center = it.ln.center; row.cells = it.ln.text.trim().length; Object.assign(row, srcOf(it.blk, it.ln) || {}); row.w = wordsOf(it.blk, it.ln); }
         if (it.t === 'deco') row.d = { indent: it.d.indent | 0, width: it.s.trim().length };
         return row;
       });
@@ -262,8 +267,9 @@ const DEFAULT_STYLES = [
 ];
 /* box: consecutive box paragraphs share one line before the first and one after the last.
    attach: no blank line between this paragraph and the one above (Dependent Thought). */
-DEFAULT_STYLES.forEach(s => { s.box = s.id === 'boxmain' || s.id === 'boxdep'; s.attach = s.id === 'dependent' || s.id === 'boxdep'; });
-function migrateStyles(list) { list.forEach(s => { const d = DEFAULT_STYLES.find(x => x.id === s.id); if (s.box === undefined) s.box = d ? d.box : false; if (s.attach === undefined) s.attach = d ? d.attach : false; }); return list; }
+DEFAULT_STYLES.forEach((s, i) => { s.box = s.id === 'boxmain' || s.id === 'boxdep'; s.attach = s.id === 'dependent' || s.id === 'boxdep'; s.key = 'Alt+' + (i + 1); });
+/* key = the keyboard shortcut that applies this style (for example "Alt+1" or "Ctrl+Alt+T"); '' = none */
+function migrateStyles(list) { list.forEach(s => { const d = DEFAULT_STYLES.find(x => x.id === s.id); if (s.box === undefined) s.box = d ? d.box : false; if (s.attach === undefined) s.attach = d ? d.attach : false; if (s.key === undefined) s.key = d ? d.key : ''; }); return list; }
 function cloneStyles(list) { return JSON.parse(JSON.stringify(list)); }
 
 /* ------------------------------------------------------------- dot atlas */

@@ -100,18 +100,41 @@ function renderPreview() {
     if (host.children[pi]) host.replaceChild(page, host.children[pi]); else host.append(page);
   });
   renderedPages.length = L.pages.length;
-  markUnknownInPreview();
   highlight(S.sel, false);
   const unk = allUnknown().length, words = S.blocks.reduce((n, b) => n + (b.text.match(/\S+/g) || []).length, 0);
   $('#pageInfo').textContent = `${L.pages.length} page${L.pages.length > 1 ? 's' : ''}`;
   pvPush();
   $('#statusStats').textContent = `${S.blocks.length} blocks · ${words} words · ${unk ? unk + ' not in dictionary' : 'all words found'}`;
 }
-function markUnknownInPreview() {
-  $$('#pages .row').forEach(r => { const t = $$('.c', r).map(c => c.textContent).join(''); if (t.includes('[')) { let inBr = false; $$('.c', r).forEach(c => { const ch = c.textContent; if (ch === '[') inBr = true; c.classList.toggle('bad', inBr); if (ch === ']') inBr = false; }); } });
+/* ---- where is the cursor in the braille page?  paragraph i, character pos  ->  { pg, row, a, b } (page, line, columns of the word) ---- */
+function rowForCaret(i, pos) {
+  if (!S.layout) return null;
+  let last = null, first = null;
+  for (let pi = 0; pi < S.layout.pages.length; pi++) {
+    const rows = S.layout.pages[pi].rows;
+    for (let ri = 0; ri < rows.length; ri++) {
+      const r = rows[ri]; if (r.ib !== i || r.t !== 'text') continue;
+      if (!first) first = { pg: pi, row: ri, a: 0, b: 0 };
+      if (r.w) for (const w of r.w) if (pos >= w.s && pos < w.e) return { pg: pi, row: ri, a: w.a, b: w.b };
+      if (r.ss !== undefined && r.ss <= pos) last = { pg: pi, row: ri, a: 0, b: 0, r };
+    }
+  }
+  if (last) { const w = last.r.w && last.r.w[last.r.w.length - 1]; return { pg: last.pg, row: last.row, a: w ? w.a : 0, b: w ? w.b : 0 }; }   // the cursor is after the last word
+  return first;
+}
+function caretPos(i) { const bel = blockAt(i), ta = bel && $('textarea', bel); return ta && document.activeElement === ta ? ta.selectionStart : (S.caret && S.caret.b === i ? S.caret.pos : 0); }
+function curFor(i) { try { return rowForCaret(i, caretPos(i)); } catch { return null; } }
+function pvCaret(force) {   // tell the Braille window where the cursor is (at most once per screen refresh)
+  if (!PV.ch || !pvActive()) return;
+  cancelAnimationFrame(pvCaret._q);
+  pvCaret._q = requestAnimationFrame(() => {
+    const i = S.sel, cur = curFor(i), sig = i + ':' + (cur ? cur.pg + '.' + cur.row + '.' + cur.a : '-');
+    if (!force && sig === pvCaret._sig) return; pvCaret._sig = sig;
+    pvSend({ t: 'sel', b: i, cur, scroll: true });
+  });
 }
 function highlight(i, scroll) {
-  pvSend({ t: 'sel', b: i, scroll: !!scroll });
+  pvCaret(true);
   $$('#pages .row.hl').forEach(r => r.classList.remove('hl'));
   const rows = $$(`#pages .row[data-b="${i}"]`); rows.forEach(r => r.classList.add('hl'));
   if (scroll && rows[0]) { const host = $('#pages'), r = rows[0].getBoundingClientRect(), h = host.getBoundingClientRect(); if (r.top < h.top + 20 || r.bottom > h.bottom - 20) rows[0].scrollIntoView({ block: 'center', behavior: 'smooth' }); }
@@ -121,10 +144,62 @@ function highlight(i, scroll) {
 function renderPalette() {
   for (const [host, withKey] of [[$('#palette'), true], [$('#ribbon'), false]]) {
     host.innerHTML = '';
-    S.styles.forEach((st, i) => host.append(el('button', { 'data-s': st.id, title: i < 9 ? 'Ctrl+' + (i + 1) : '', style: `--c:${st.color}`, class: (S.blocks[S.sel] && S.blocks[S.sel].style === st.id) ? 'on' : '', onmousedown: e => e.preventDefault(), onclick: () => applyStyle(st.id) }, st.name, withKey && i < 9 ? el('i', {}, 'Ctrl+' + (i + 1)) : '')));
+    S.styles.forEach(st => host.append(el('button', Object.assign({ 'data-s': st.id, title: st.key ? st.name + '  (' + st.key + ')' : st.name, style: `--c:${st.color}`, class: (S.blocks[S.sel] && S.blocks[S.sel].style === st.id) ? 'on' : '', onmousedown: e => e.preventDefault(), onclick: () => applyStyle(st.id) }, st.key ? { 'aria-keyshortcuts': st.key } : {}), st.name, st.key ? el('i', {}, st.key) : '')));
   }
+  renderKeys();
 }
-function applyStyle(id) { const b = S.blocks[S.sel]; if (!b) return; b.style = id; S.editingStyle = id; changed(); renderBlocks(); renderPalette(); renderStyleForm(); focusBlock(S.sel); }
+function applyStyle(id) {
+  const b = S.blocks[S.sel]; if (!b) return;
+  let pos = 0; try { const ta = $('textarea', blockAt(S.sel)); if (ta) pos = ta.selectionStart; } catch { }   // the cursor stays where it was
+  b.style = id; S.editingStyle = id; changed(); renderBlocks(); renderPalette(); renderStyleForm(); focusBlock(S.sel, pos);
+  const st = getStyle(id); toast('Style: ' + st.name);
+}
+
+/* ---- keyboard shortcuts for the styles ---- */
+const KEY_FIXED = [['Ctrl+S', 'Save the project'], ['Ctrl+E', 'Export the .brl file'], ['Alt+P', 'Open or show the preview window'], ['Enter', 'New paragraph'], ['Arrow up / down at the edge of a paragraph', 'Move to the previous / next paragraph']];
+const KEY_RESERVED = new Set(['Ctrl+S', 'Ctrl+E', 'Alt+P', 'Ctrl+Z', 'Ctrl+Y', 'Ctrl+X', 'Ctrl+C', 'Ctrl+V', 'Ctrl+A', 'Ctrl+W', 'Ctrl+T', 'Ctrl+N', 'Ctrl+Q', 'Ctrl+R', 'Ctrl+F', 'Ctrl+P', 'Ctrl+L', 'Ctrl+D', 'Ctrl+H', 'Ctrl+J', 'Ctrl+K', 'Ctrl+O', 'Ctrl+U', 'Ctrl+B', 'Ctrl+I', 'Ctrl+G', 'Alt+D', 'Alt+F', 'Alt+E', 'Alt+F4',
+  'Ctrl+1', 'Ctrl+2', 'Ctrl+3', 'Ctrl+4', 'Ctrl+5', 'Ctrl+6', 'Ctrl+7', 'Ctrl+8', 'Ctrl+9', 'Ctrl+Shift+N', 'Ctrl+Shift+T', 'Ctrl+Shift+W', 'Ctrl+Shift+Z']);
+function chordOf(e) {   // "Ctrl+Alt+Shift+Key" from the physical key (so it does not depend on the keyboard language); null if it is not a usable shortcut
+  if (e.metaKey || (e.getModifierState && e.getModifierState('AltGraph'))) return null;
+  const m = /^(Key([A-Z])|Digit([0-9])|(F([1-9]|1[0-2])))$/.exec(e.code || ''); if (!m) return null;
+  if (!e.ctrlKey && !e.altKey) return null;
+  return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + (m[2] || m[3] || m[4]);
+}
+const styleOfKey = (k, exceptId) => k && S.styles.find(x => x.key === k && x.id !== exceptId);
+function setStyleKey(id, k) {   // returns '' if done, or the reason it is not allowed
+  const st = getStyle(id);
+  if (k) {
+    if (KEY_RESERVED.has(k)) return k + ' is already used by the program or by the browser. Choose another, for example Alt+1 or Ctrl+Alt+T.';
+    const o = styleOfKey(k, id); if (o) return k + ' is already used by the style “' + o.name + '”. Clear that one first.';
+  }
+  st.key = k; styleChanged(false); renderPalette(); return '';
+}
+document.addEventListener('click', e => { if (e.target && e.target.id === 'bKeyReset') { S.styles.forEach(st => { const d = DEFAULT_STYLES.find(x => x.id === st.id); st.key = d ? d.key : ''; }); dedupeKeys(); styleChanged(false); renderPalette(); $('#keyMsg').textContent = 'Standard shortcuts restored.'; } });
+function dedupeKeys() { const seen = new Set(); S.styles.forEach(st => { if (st.key && (seen.has(st.key) || KEY_RESERVED.has(st.key))) st.key = ''; if (st.key) seen.add(st.key); }); }
+function renderKeys() {
+  const f = $('#keyForm'); if (!f) return;
+  const had = document.activeElement && f.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  f.innerHTML = '';
+  S.styles.forEach(st => {
+    const inp = el('input', { type: 'text', readonly: true, value: st.key || '', placeholder: 'no shortcut', 'data-id': st.id, 'aria-label': 'Shortcut for style ' + st.name + '. Press the new keys. Delete clears it.', class: 'keyin' });
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Tab' || e.key === 'Escape') return;   // leave the box normally
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === 'Delete' || e.key === 'Backspace') { setStyleKey(st.id, ''); inp.value = ''; $('#keyMsg').textContent = 'Shortcut of “' + st.name + '” removed.'; return; }
+      if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(e.key)) return;
+      const k = chordOf(e);
+      if (!k) { $('#keyMsg').textContent = 'Use Ctrl or Alt together with a letter, a digit or F1–F12.'; return; }
+      const why = setStyleKey(st.id, k); $('#keyMsg').textContent = why || '“' + st.name + '” = ' + k; if (!why) inp.value = k;
+    });
+    f.append(el('label', { class: 'keyrow' }, el('span', { style: `border-left:6px solid ${st.color}; padding-left:6px` }, st.name), inp));
+  });
+  if (had) { const x = $(`#keyForm input[data-id="${had}"]`); if (x) x.focus(); }
+}
+function runStyleKey(e) {   // true if the key press was a style shortcut
+  if (document.querySelector('dialog[open]')) return false;
+  const k = chordOf(e); const st = k && styleOfKey(k);
+  if (!st) return false; e.preventDefault(); applyStyle(st.id); return true;
+}
 
 function renderBlocks() {
   const host = $('#blocks'), top = host.scrollTop; host.innerHTML = ''; S.editing = -1;
@@ -419,8 +494,8 @@ function renderStyleForm() {
       chk('Attach to the paragraph above: no blank line between (e.g. Dependent Thought)', st, 'attach'),
       chk('Keep together on one page', st, 'keepTogether'), chk('Start a new page before', st, 'pageBreakBefore'), chk('Start a new page after', st, 'pageBreakAfter')]),
     el('div', { class: 'row' },
-      el('button', { class: 'sm', onclick: () => { const d = DEFAULT_STYLES.find(x => x.id === st.id); if (d) { Object.assign(st, cloneStyles([d])[0]); styleChanged(true); renderStyleForm(); } else toast('Custom styles have no factory settings.'); } }, 'Reset'),
-      el('button', { class: 'sm', onclick: () => { const c = cloneStyles([st])[0]; c.id = 'c' + Date.now().toString(36); c.name = st.name + ' copy'; c.builtin = false; S.styles.push(c); S.editingStyle = c.id; styleChanged(true); renderPalette(); renderStyleForm(); renderBlocks(); } }, 'Duplicate'),
+      el('button', { class: 'sm', onclick: () => { const d = DEFAULT_STYLES.find(x => x.id === st.id); if (d) { Object.assign(st, cloneStyles([d])[0]); dedupeKeys(); styleChanged(true); renderStyleForm(); } else toast('Custom styles have no factory settings.'); } }, 'Reset'),
+      el('button', { class: 'sm', onclick: () => { const c = cloneStyles([st])[0]; c.id = 'c' + Date.now().toString(36); c.name = st.name + ' copy'; c.builtin = false; c.key = ''; S.styles.push(c); S.editingStyle = c.id; styleChanged(true); renderPalette(); renderStyleForm(); renderBlocks(); } }, 'Duplicate'),
       !st.builtin ? el('button', { class: 'sm', onclick: () => { if (S.blocks.some(b => b.style === st.id)) return toast('Style is in use.'); S.styles = S.styles.filter(s => s !== st); S.editingStyle = S.styles[0].id; styleChanged(true); renderPalette(); renderStyleForm(); } }, 'Delete') : ''));
   const p = $('#pageForm'); p.innerHTML = '';
   const pchk = (label, key) => el('label', {}, el('span', { class: 'full' }, el('input', { type: 'checkbox', checked: S.page[key], onchange: e => { S.page[key] = e.target.checked; changed(); } }), ' ' + label));
@@ -752,12 +827,30 @@ try { setAI(localStorage.getItem('gdAI') === '1', false); } catch { }
 const PV = { win: null, ch: null, q: 0, tried: false, armed: false };
 const pvActive = () => !!(PV.win && !PV.win.closed);
 function pvSend(m) { if (PV.ch && pvActive()) try { PV.ch.postMessage(m); } catch { } }
+/* words that are not in the dictionary write nothing, so the Braille window marks them with a red X:
+   on the line where they would be, and in a list at the top (which also covers paragraphs with no braille at all) */
+let xmap = new Map();
+function unkList() {
+  xmap = new Map(); const list = [];
+  S.blocks.forEach((b, i) => {
+    if (!b._bad || !b._bad.length || getStyle(b.style).pageBreak) return;
+    const rows = []; S.layout.pages.forEach((pg, pi) => pg.rows.forEach((r, ri) => { if (r.ib === i && r.t === 'text') rows.push({ pi, ri, r }); }));
+    b._bad.forEach(k => {
+      const word = b.text.slice(k.s, k.e).trim(); if (!word) return;
+      list.push({ b: i, pos: k.s, word });
+      if (!rows.length) return;
+      let t = rows[0]; for (const q of rows) if (q.r.ss !== undefined && q.r.ss <= k.s) t = q;
+      const key = t.pi + ':' + t.ri; if (!xmap.has(key)) xmap.set(key, []); xmap.get(key).push(word);
+    });
+  });
+  return list;
+}
 function pvPush() {   // the whole layout is small, so the window always gets the complete current state
   if (!PV.ch || !pvActive() || PV.q) return;
   PV.q = requestAnimationFrame(() => {
     PV.q = 0; if (!S.layout) return;
-    pvSend({ t: 'state', name: S.name, sel: S.sel, page: { cols: S.page.cols, rows: S.page.rows, firstPageNumber: S.page.firstPageNumber },
-      pages: S.layout.pages.map(pg => pg.rows.map(r => ({ text: r.text, b: r.b, pn: !!r.pn }))) });
+    pvSend({ t: 'state', name: S.name, sel: S.sel, cur: curFor(S.sel), page: { cols: S.page.cols, rows: S.page.rows, firstPageNumber: S.page.firstPageNumber },
+      unk: unkList(), pages: S.layout.pages.map((pg, pi) => pg.rows.map((r, ri) => { const o = { text: r.text, b: r.b, pn: !!r.pn }; const x = (xmap.get(pi + ':' + ri)); if (x) o.x = x; return o; })) });
   });
 }
 function pvState() {
@@ -783,7 +876,10 @@ try { if (typeof BroadcastChannel !== 'undefined') {
   PV.ch.onmessage = e => {
     const m = e.data || {};
     if (m.t === 'hello' && pvActive()) { if (S.fontBuf) pvSend({ t: 'font', buf: S.fontBuf }); if (S.layout) { PV.q = 0; pvPush(); } }
-    else if (m.t === 'select' && S.blocks[m.b]) { selectBlock(m.b); focusBlock(m.b); }
+    else if (m.t === 'select' && S.blocks[m.b]) {
+      let pos = typeof m.pos === 'number' ? m.pos : undefined; if (pos === undefined) try { const r = S.layout.pages[m.pg].rows[m.row]; if (r && r.ib === m.b && r.t === 'text') { const ws = r.w || []; let w = ws.find(w => m.col >= w.a && m.col < w.b); if (!w && ws.length) w = ws.reduce((x, y) => Math.abs(y.a - m.col) < Math.abs(x.a - m.col) ? y : x); pos = w ? w.s : r.ss; } } catch { }
+      selectBlock(m.b); focusBlock(m.b, pos); pvCaret(true);
+    }
     else if (m.t === 'bye') setTimeout(() => { if (!pvActive()) pvClosed(); }, 300);
   };
 } } catch { PV.ch = null; }
@@ -863,10 +959,14 @@ $('#bLearned').onclick = () => {
 };
 $('#pages').addEventListener('click', e => { const r = e.target.closest('.row'); if (!r) return; const b = +r.dataset.b; if (b >= 0) { selectBlock(b); focusBlock(b); } });
 document.addEventListener('keydown', e => {
-  if (e.ctrlKey && /^[1-9]$/.test(e.key)) { const st = S.styles[+e.key - 1]; if (st) { e.preventDefault(); applyStyle(st.id); } }
+  if (runStyleKey(e)) return;
+  if (e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key)) { const st = S.styles[+e.key - 1]; if (st) { e.preventDefault(); applyStyle(st.id); } }
   else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(false); }
   else if (e.ctrlKey && e.key.toLowerCase() === 'e') { e.preventDefault(); exportBrl(); }
   else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'p') { e.preventDefault(); pvOpen(); }
 });
+document.addEventListener('selectionchange', () => { const a = document.activeElement; if (a && a.tagName === 'TEXTAREA' && a.closest('#blocks')) { S.caret = { b: S.sel, pos: a.selectionStart }; pvCaret(); } });
+['keyup', 'click', 'input', 'focusin'].forEach(ev => $('#blocks').addEventListener(ev, () => pvCaret()));
+window.addEventListener('focus', () => pvCaret(true));
 window.addEventListener('beforeunload', e => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
 (async () => { FOLDER = !(await probeServer()); if (FOLDER) await connectFolder(); boot(); })();
