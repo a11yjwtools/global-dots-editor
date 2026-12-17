@@ -1,5 +1,6 @@
 @font-face { font-family: 'MEPSBraille'; src: url('../fonts/MEPSBraille.ttf'); }
-:root {   /* light: warm yellow notebook paper with soft squares - easy on the eyes, black dots */
+:root { --tcm: #000; --tcp: 82%;
+  /* light: warm yellow notebook paper with soft squares - easy on the eyes, black dots */
   --bg: #efe3b4; --panel: #f7eecb; --ink: #2b2518; --muted: #6b6240; --line: #d6c68d; --brand: #1d4ed8; --accent: #0f766e;
   --warn: #b45309; --bad: #b91c1c; --page: #f8efca; --pageink: #000000; --hl: #ffe08a; --cell: #f0e5b8; --guide: .3;
   --grid: rgba(96, 130, 150, .20); --sheet: rgba(255, 251, 226, .38);
@@ -81,7 +82,7 @@ h3 small { text-transform: none; letter-spacing: 0; }
 .block .chips { display: none; position: absolute; top: 34px; left: 10px; right: 0; z-index: 3; flex-wrap: wrap; gap: 4px; max-height: 55vh; overflow: auto; }
 .block.sel .chips { display: flex; }
 .block .chips:empty { display: none !important; }
-.pg { position: relative; background: transparent; box-shadow: inset 0 0 0 999px var(--sheet); color: color-mix(in srgb, var(--c, #888) 74%, var(--ink)); padding: 0 12px 0 48px; border-left: 1px solid var(--line); border-right: 1px solid var(--line); font-family: Georgia, 'Times New Roman', serif; font-size: var(--efs); }
+.pg { position: relative; background: transparent; box-shadow: inset 0 0 0 999px var(--sheet); color: var(--tc, var(--c, #888)); padding: 0 12px 0 48px; border-left: 1px solid var(--line); border-right: 1px solid var(--line); font-family: Georgia, 'Times New Roman', serif; font-size: var(--efs); }
 .block:first-child .pg { border-top: 1px solid var(--line); padding-top: 18px; border-radius: 3px 3px 0 0; }
 .block:last-child .pg { border-bottom: 1px solid var(--line); padding-bottom: 28px; border-radius: 0 0 3px 3px; }
 .block:first-child:last-child .pg { border-radius: 3px; }
@@ -285,7 +286,18 @@ dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 1
 .block .left select { width: auto; min-width: 130px; max-width: 100%; }
 
 /* several paragraphs selected (Shift+click, drag across paragraphs, Shift+Up/Down, Ctrl+A) */
-.block.msel .pg { box-shadow: inset 0 0 0 999px rgba(37, 99, 235, .14); }
+.block.msel .pg { box-shadow: inset 0 0 0 999px rgba(37, 99, 235, .30); outline: 2px solid #2563eb; outline-offset: -2px; z-index: 6; }
+.block.msel .left select { background: #2563eb; color: #fff; border-radius: 4px; }
 .block.msel .left select { opacity: 1; }
 #blocks:focus { outline: none; }
 #blocks.ranging { user-select: none; }
+
+/* selection of several paragraphs: handle + bar */
+#selBar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: #2563eb; color: #fff; flex-wrap: wrap; }
+#selBar[hidden] { display: none; }
+#selBar button { background: #fff; color: #1e3a8a; border-color: #fff; font-weight: 600; } #selBar button small { font-weight: 400; opacity: .7; }
+#selBar button.danger { background: #b91c1c; color: #fff; border-color: #b91c1c; } #selBar button.danger small { opacity: .85; }
+.block .lrow { display: flex; align-items: center; gap: 4px; max-width: 100%; }
+.selbtn { border: 0 !important; background: transparent !important; padding: 0 3px !important; font-size: 17px; line-height: var(--lh); height: var(--lh); color: var(--muted); cursor: pointer; opacity: .55; }
+.block:hover .selbtn, .block.sel .selbtn, .block.msel .selbtn { opacity: 1; }
+.block.msel .selbtn { color: #2563eb; }
