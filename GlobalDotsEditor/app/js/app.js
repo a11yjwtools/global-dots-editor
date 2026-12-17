@@ -539,7 +539,40 @@ async function trainModel() {
   S.wordModel.rebuild([...S.dict.words.keys()]);
   try { await API.post('/api/model', S.styleModel.toJSON()); } catch { }
 }
+/* ---- categories (Watchtower, Awake, MWB…): folders inside the working folder; every project is a subfolder of one ---- */
+S.cat = '';
+function setCat(c) { S.cat = c || ''; if (FOLDER) Local.cat = S.cat; try { localStorage.setItem('gdCat', S.cat); } catch { } const b = $('#bCat'); if (b) { b.hidden = !FOLDER; b.textContent = '📁 ' + (S.cat || 'Choose a category'); b.title = S.cat ? 'Category: ' + S.cat + '. Click to change it or create another.' : 'Choose or create a category (for example Watchtower)'; b.classList.toggle('need', !S.cat); } }
+const catQ = (first) => FOLDER && S.cat ? (first ? '?' : '&') + 'cat=' + encodeURIComponent(S.cat) : '';
+async function listCats() { try { return await API.json('/api/categories'); } catch (e) { message('Could not read the folder', e.message); return []; } }
+async function chooseCategory(why) {   // returns the chosen category name, or '' if the window was closed
+  let picked = '';
+  const host = $('#catList'), note = $('#catNote'); note.textContent = why || 'Open a category to work in it. Every project you save becomes its own folder inside the category.';
+  const pick = c => { picked = c; $('#dlgCat').close('ok'); };
+  const draw = async () => {
+    const cats = await listCats(); host.innerHTML = '';
+    if (!cats.length) host.append(el('div', { class: 'note' }, 'No categories yet. Type a name below (for example Watchtower) and press Add.'));
+    cats.forEach(c => host.append(el('div', { class: 'li' + (c === S.cat ? ' on' : ''), tabindex: 0, role: 'button', onclick: () => pick(c), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(c); } } }, el('b', {}, '📁 ' + c), c === S.cat ? el('small', {}, 'current') : '')));
+  };
+  const add = async () => {
+    const n = $('#catInput').value.trim().replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, ''); if (!n) return;
+    try { await API.post('/api/categories?name=' + encodeURIComponent(n), {}); pick(n); } catch (e) { $('#catMsg').textContent = e.message; }
+  };
+  $('#catAdd').onclick = add; $('#catInput').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+  $('#catInput').value = ''; $('#catMsg').textContent = ''; await draw();
+  await dialog('#dlgCat'); return picked;
+}
+async function switchCategory(c) {   // the project that is open is saved in its own category first, then a new empty project starts in the new one
+  if (!c || c === S.cat) return;
+  if (S.dirty && S.name && !(await saveProject(true))) return;
+  if (S.dirty && !S.name && S.blocks.some(b => b.text.trim()) && (await message('Discard changes?', 'The current project has no name and has unsaved changes.', [['Cancel', 'cancel'], ['Discard', 'ok', true]])) !== 'ok') return;
+  S.dirty = false; setCat(c); await newProject(); toast('Category: ' + c);
+}
+async function ensureCategory() {
+  if (!FOLDER || S.cat) return true;
+  const c = await chooseCategory('Choose the category where this project will be saved (or create one).'); if (!c) return false; setCat(c); return true;
+}
 async function ensureName() {
+  if (!(await ensureCategory())) return false;
   if (S.name) return true;
   $('#nameInput').value = ''; const v = await dialog('#dlgName'); const n = $('#nameInput').value.trim();
   if (v !== 'ok' || !n) return false; setName(n); return true;
@@ -547,7 +580,8 @@ async function ensureName() {
 function setName(n) { S.name = n.replace(/[\\/:*?"<>|]/g, '_').trim(); $('#projName').textContent = S.name || 'Untitled project'; document.title = (S.name ? S.name + ' – ' : '') + 'Global Dots Editor'; }
 async function saveProject(quiet) {
   if (!(await ensureName())) return false;
-  try { await API.post('/api/project?name=' + encodeURIComponent(S.name), projectData()); try { await trainModel(); } catch { } S.dirty = false; S.saveWarned = false; $('#saveState').textContent = '✓ saved ' + new Date().toLocaleTimeString(); if (!quiet) toast('Project saved'); return true; }
+  try { const body = projectData(); if (FOLDER) { relayout(); body._brl = buildBrl(S.layout, S.page); }   // the .brl is saved together with the project
+    await API.post('/api/project?name=' + encodeURIComponent(S.name) + catQ(), body); try { await trainModel(); } catch { } S.dirty = false; S.saveWarned = false; $('#saveState').textContent = '✓ saved ' + new Date().toLocaleTimeString(); if (!quiet) toast('Project saved'); return true; }
   catch (e) { return saveFailed(e, quiet); }
 }
 async function saveFailed(e, quiet) {
@@ -567,16 +601,21 @@ async function newProject() {
   setName(''); $('#saveState').textContent = ''; rebuildDict(); refreshAll(); focusBlock(0);
 }
 async function openProject() {
-  let list = []; try { list = await API.json('/api/projects'); } catch (e) { return message('Error', e.message); }
-  const host = $('#openList'); host.innerHTML = ''; list.sort((a, b) => b.modified.localeCompare(a.modified));
-  if (!list.length) host.append(el('div', { class: 'note' }, 'No saved projects yet.'));
-  list.forEach(p => host.append(el('div', { class: 'li', onclick: async () => { $('#dlgOpen').close('cancel'); await loadProject(p.name); } }, el('b', {}, p.name), p.hasBrl ? '✓ .brl' : '', el('small', {}, new Date(p.modified).toLocaleString()))));
-  dialog('#dlgOpen');
+  const sel = $('#openCat'), row = $('#openCatRow'); let cats = [];
+  if (FOLDER) { cats = await listCats(); if (!cats.length) { if (!(await ensureCategory())) return; cats = await listCats(); } row.hidden = false; sel.innerHTML = ''; cats.forEach(c => sel.append(el('option', { value: c, selected: c === (S.cat || cats[0]) }, c))); } else row.hidden = true;
+  const draw = async () => {
+    const cat = FOLDER ? sel.value : ''; let list = []; try { list = await API.json('/api/projects' + (FOLDER ? '?cat=' + encodeURIComponent(cat) : '')); } catch (e) { return message('Error', e.message); }
+    const host = $('#openList'); host.innerHTML = ''; list.sort((a, b) => b.modified.localeCompare(a.modified));
+    if (!list.length) host.append(el('div', { class: 'note' }, FOLDER ? 'No projects in “' + cat + '” yet. Close this window and write something, then Save.' : 'No saved projects yet.'));
+    list.forEach(p => host.append(el('div', { class: 'li', tabindex: 0, role: 'button', onclick: async () => { $('#dlgOpen').close('cancel'); await loadProject(p.name, cat); }, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.click(); } } }, el('b', {}, p.name), p.hasBrl ? '✓ .brl' : '', el('small', {}, new Date(p.modified).toLocaleString()))));
+  };
+  sel.onchange = draw; await draw(); dialog('#dlgOpen');
 }
-async function loadProject(name) {
+async function loadProject(name, cat) {
   if (S.dirty && S.name) await saveProject(true);
   try {
-    const j = await API.json('/api/project?name=' + encodeURIComponent(name));
+    const j = await API.json('/api/project?name=' + encodeURIComponent(name) + (FOLDER && cat ? '&cat=' + encodeURIComponent(cat) : catQ()));
+    if (FOLDER && cat) setCat(cat);
     S.blocks = j.blocks.map(b => ({ id: S.nextId++, style: b.style, text: b.text })); if (!S.blocks.length) S.blocks = [newBlock()];
     S.styles = S.linked && S.defaultStyles ? cloneStyles(S.defaultStyles) : (j.styles && j.styles.length ? j.styles : cloneStyles(DEFAULT_STYLES));
     DEFAULT_STYLES.forEach(d => { if (!S.styles.some(s => s.id === d.id)) S.styles.push(cloneStyles([d])[0]); }); migrateStyles(S.styles);
@@ -613,8 +652,8 @@ async function exportBrl() {
   const brl = buildBrl(S.layout, S.page);
   try {
     await saveProject(true);
-    const r = await (await API.post('/api/export?name=' + encodeURIComponent(S.name), { brl, source: sourceText() })).json();
-    const remote = S.settings.shared && !S.settings.isLocal, info = `Saved in:\n${r.folder}\n\n• ${S.name}.brl  (${S.layout.pages.length} page${S.layout.pages.length > 1 ? 's' : ''}, ready for the embosser)\n• ${S.name}.txt  (source document)\n• project.json  (to keep editing later)`;
+    const r = await (await API.post('/api/export?name=' + encodeURIComponent(S.name) + catQ(), { brl, source: sourceText() })).json();
+    const remote = S.settings.shared && !S.settings.isLocal, info = `Saved in:\n${r.folder}\n\n• ${S.name}.brl  (${S.layout.pages.length} page${S.layout.pages.length > 1 ? 's' : ''}, ready for the embosser)\n• ${S.name}.txt  (source document)\n• ${S.name}.json  (to keep editing later)`;
     const a = remote ? await message('Project finished', info + '\n\nYou can also download the files to your own PC.', [['Close', 'close'], ['Download .txt', 'txt'], ['Download .brl', 'brl', true]])
       : await message('Project finished', info, [['Close', 'close'], ['Open folder', 'open', true]]);
     if (a === 'open') API.post('/api/open-folder?name=' + encodeURIComponent(S.name), {});
@@ -772,7 +811,7 @@ async function boot() {
     S.styleModel = new StyleModel(model || {});
   } catch (e) { setStatus('Could not load data: ' + e.message); showOffline(e); return; }
   await syncRules();
-  if (S.settings.shared) { while (!GD_USER) await askUser(); showUser(); } else if (S.settings.perUser === 'true') showUser(S.settings.user);
+  if (S.settings.shared && !FOLDER) { while (!GD_USER) await askUser(); showUser(); } else if (FOLDER) { /* no user name: the categories are the structure */ } else if (S.settings.perUser === 'true') showUser(S.settings.user);
   S.styles = S.defaultStyles ? cloneStyles(S.defaultStyles) : cloneStyles(DEFAULT_STYLES);
   DEFAULT_STYLES.forEach(d => { if (!S.styles.some(s => s.id === d.id)) S.styles.push(cloneStyles([d])[0]); }); migrateStyles(S.styles);
   if (S.linked && S.globalPage) S.page = { ...DEFAULT_PAGE, ...S.globalPage, firstPageNumber: 1 };
@@ -781,6 +820,11 @@ async function boot() {
   rebuildDict(); refreshAll(); focusBlock(0);
   const n = [...S.dict.words.keys()].length; setStatus(`Dictionary loaded: ${n} words/signs (${S.rulesSource})` + (FOLDER ? ` · folder: ${S.settings.machine}` : ''));
   if (FOLDER && !S.baseRules.trim()) offerRulesImport();
+  if (FOLDER) {   // go back to the category you used last; the first time (or if it was removed) ask for one
+    let last = ''; try { last = localStorage.getItem('gdCat') || ''; } catch { }
+    const cats = await listCats(); setCat(cats.includes(last) ? last : '');
+    if (!S.cat) chooseCategory(cats.length ? 'Choose the category you want to work in.' : 'Create your first category (for example Watchtower, Awake, MWB). Each category is a folder inside your working folder.').then(c => { if (c) setCat(c); });
+  }
   ensureFont(); renderGeneral(); PV.armed = true;
   ollamaCheck();
 }
@@ -800,7 +844,7 @@ function renderTheme() { $$('#themeSeg button').forEach(b => { const on = b.data
 function renderGeneral() {
   renderTheme();
   const s = S.settings || {}, f = $('#optFolder'); f.textContent = '';
-  if (FOLDER) f.append(el('div', {}, 'Working folder: ', el('b', {}, s.machine || '')), el('div', { class: 'note' }, 'Your projects are saved in: ' + (Local.root ? Local.root.name + '\\' + Local.userRel().replace('/', '\\') : (s.userFolder || ''))));
+  if (FOLDER) f.append(el('div', {}, 'Working folder: ', el('b', {}, s.machine || '')), el('div', { class: 'note' }, 'Categories are the folders inside it. Current category: ' + (S.cat || '(none chosen)')));
   else f.append(el('div', {}, 'Projects folder: ', el('b', {}, s.projectsDir || '')), el('div', { class: 'note' }, 'On the program PC this folder is changed in Settings.'));
   $('#bChangeFolder').hidden = !FOLDER;
 }
@@ -911,7 +955,8 @@ $('#bChangeFolder').onclick = async () => {
 };
 
 $('#bSaveAll').onclick = async () => { S.linked = true; try { await saveGlobalNow(); toast('Settings saved for all projects'); } catch (e) { message('Could not save', e.message); } };
-$('#bNew').onclick = newProject; $('#bOpen').onclick = openProject; $('#bSave').onclick = () => saveProject(false);
+$('#bCat').onclick = async () => { const c = await chooseCategory(); if (c) await switchCategory(c); };
+$('#bNew').onclick = async () => { if (FOLDER && !S.cat) { const c = await chooseCategory(); if (c) await switchCategory(c); return; } newProject(); }; $('#bOpen').onclick = openProject; $('#bSave').onclick = () => saveProject(false);
 $('#bImport').onclick = importText; $('#bExport').onclick = exportBrl; $('#bSettings').onclick = openSettings;
 $('#bExit').onclick = async () => { if (S.dirty && S.name) await saveProject(true);
   if (S.settings.shared) { document.body.innerHTML = '<p style="padding:30px;font:16px system-ui">Your work is saved. You can close this tab. (The team server keeps running for everybody else.)</p>'; return; }

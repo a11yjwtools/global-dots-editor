@@ -37,10 +37,15 @@ const Local = {
   /* ---- connect ---- */
   async use(h) {
     Local.root = h;
-    for (const p of ['data', 'data/knowledge', 'Projects']) await Local.dir(p, true);
+    for (const p of ['data', 'data/knowledge']) await Local.dir(p, true);
     try { const f = await Local.getFile('data/MEPSBraille.ttf'); if (f) { const fbuf = await f.arrayBuffer(), ff = new FontFace('MEPSBraille', fbuf); await ff.load(); document.fonts.add(ff); Local.fontOk = true; Local.fontBuf = fbuf; } } catch { }
   },
-  userRel() { return 'Projects/' + Local.safe(GD_USER || 'user'); },
+  /* the folder you chose holds the CATEGORIES (Watchtower, Awake, MWB…); each project is a subfolder of a category:
+       <chosen folder>\<category>\<project>\<project>.json  +  <project>.brl  (+ <project>.txt when you export) */
+  cat: '',
+  HIDDEN: ['data', 'projects'],   // 'data' = dictionary, styles, knowledge; 'Projects' = the older layout
+  isCat(name, h) { return h.kind === 'directory' && !name.startsWith('.') && !name.startsWith('_') && !Local.HIDDEN.includes(name.toLowerCase()); },
+  projRel(cat) { const c = cat != null && cat !== '' ? cat : Local.cat; if (!c) { const e = new Error('Choose a category first (the folder button at the top).'); e.name = 'NoCategory'; throw e; } return Local.safe(c); },
 
   /* plain-language reason for a file-system error */
   explain(e) {
@@ -63,7 +68,7 @@ const Local = {
   async docxText(buf) { return (await readDocx(buf)).map(x => x.text).join('\n'); },
 
   async download(name, kind) {
-    const f = await Local.getFile(`${Local.userRel()}/${Local.safe(name)}/${Local.safe(name)}.${kind}`); if (!f) throw new Error('File not found');
+    const f = await Local.getFile(`${Local.projRel()}/${Local.safe(name)}/${Local.safe(name)}.${kind}`); if (!f) throw new Error('File not found');
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name + '.' + kind; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   },
 
@@ -79,7 +84,7 @@ const Local = {
         case '/api/settings': {
           if (post) { const j = JSON.parse(await bodyText()); if (j.ollamaUrl != null) Local.setPref('gdOllamaUrl', j.ollamaUrl); if (j.ollamaModel != null) Local.setPref('gdOllamaModel', j.ollamaModel); }
           return R(JSON.stringify({ projectsDir: 'Projects', ollamaUrl: Local.pref('gdOllamaUrl', 'http://localhost:11434'), ollamaModel: Local.pref('gdOllamaModel', ''), perUser: 'true',
-            shared: true, isLocal: false, folderMode: true, user: GD_USER, machine: Local.root.name, userFolder: Local.root.name + '\\' + Local.userRel().replace('/', '\\') }));
+            shared: true, isLocal: false, folderMode: true, user: '', machine: Local.root.name, userFolder: Local.root.name + (Local.cat ? '\\' + Local.cat : '') }));
         }
         case '/api/rules': {
           if (post) { await Local.write('data/rules.txt', await bodyText()); return R('{"ok":true}'); }
@@ -100,22 +105,35 @@ const Local = {
           if (post) { await Local.write(f, await bodyText()); return R('{"ok":true}'); }
           return R((await Local.readText(f)) || 'null');
         }
+        case '/api/categories': {
+          if (post) { const n = Local.safe(q.get('name')); if (Local.HIDDEN.includes(n.toLowerCase())) throw new Error('“' + n + '” is reserved. Choose another name.'); await Local.ensureRW(); await Local.dir(n, true); return R('{"ok":true}'); }
+          const items = (await Local.list('')).filter(x => Local.isCat(x.name, x.h)).map(x => x.name).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+          return R(JSON.stringify(items));
+        }
         case '/api/projects': {
-          const items = [];
-          for (const { name, h } of await Local.list(Local.userRel())) {
+          const items = [], base = Local.projRel(q.get('cat'));
+          for (const { name, h } of await Local.list(base)) {
             if (h.kind !== 'directory') continue;
-            try { const pj = await (await h.getFileHandle('project.json')).getFile(); let brl = false; try { await h.getFileHandle(name + '.brl'); brl = true; } catch { }
-              items.push({ name, modified: new Date(pj.lastModified).toISOString().slice(0, 19), hasBrl: brl }); } catch { }
+            try {
+              let pj = null; for (const fn of [name + '.json', 'project.json']) { try { pj = await (await h.getFileHandle(fn)).getFile(); break; } catch { } }
+              if (!pj) continue; let brl = false; try { await h.getFileHandle(name + '.brl'); brl = true; } catch { }
+              items.push({ name, modified: new Date(pj.lastModified).toISOString().slice(0, 19), hasBrl: brl });
+            } catch { }
           }
           return R(JSON.stringify(items));
         }
         case '/api/project': {
-          const f = `${Local.userRel()}/${Local.safe(q.get('name'))}/project.json`;
-          if (post) { await Local.write(f, await bodyText()); return R('{"ok":true}'); }
-          const t = await Local.readText(f); return t == null ? R('Not found', 404, TXT) : R(t);
+          const nm = Local.safe(q.get('name')), dir = `${Local.projRel(q.get('cat'))}/${nm}`;
+          if (post) {   // saving writes the project file AND the braille file, named like the project folder
+            const j = JSON.parse(await bodyText()), brl = j._brl; delete j._brl;
+            await Local.write(`${dir}/${nm}.json`, JSON.stringify(j));
+            if (brl != null) await Local.write(`${dir}/${nm}.brl`, Uint8Array.from(String(brl), c => c.charCodeAt(0) & 255));
+            return R('{"ok":true}');
+          }
+          const t = (await Local.readText(`${dir}/${nm}.json`)) ?? (await Local.readText(`${dir}/project.json`)); return t == null ? R('Not found', 404, TXT) : R(t);
         }
         case '/api/export': {
-          const name = Local.safe(q.get('name')), j = JSON.parse(await bodyText()), base = `${Local.userRel()}/${name}`;
+          const name = Local.safe(q.get('name')), j = JSON.parse(await bodyText()), base = `${Local.projRel(q.get('cat'))}/${name}`;
           await Local.write(`${base}/${name}.brl`, Uint8Array.from(String(j.brl), c => c.charCodeAt(0) & 255));
           await Local.write(`${base}/${name}.txt`, '﻿' + String(j.source));
           const shown = Local.root.name + '\\' + base.replace(/\//g, '\\');
@@ -155,7 +173,7 @@ const Local = {
         }
         default: return R('Unknown API', 404, TXT);
       }
-    } catch (e) { return R(Local.explain(e), 500, TXT); }
+    } catch (e) { return R(e && e.name === 'NoCategory' ? e.message : Local.explain(e), 500, TXT); }
   }
 };
 

@@ -7,7 +7,7 @@ const ls = (k, d) => { try { return localStorage.getItem(k) || d; } catch { retu
 const setLs = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 
 const ch = new BroadcastChannel('gd-preview');
-let st = null, view = ls('gdPopView', 'braille'), fs = +ls('gdPopFs', '18') || 18, guides = ls('gdPopGuides', '1') !== '0', sigs = [];
+let st = null, view = ls('gdPopView', 'braille'), fs = +ls('gdPopFs', '22') || 22, guides = ls('gdPopGuides', '1') !== '0', sigs = [];
 
 function mk(tag, cls, txt) { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
 
@@ -22,9 +22,8 @@ function render() {
     sigs[pi] = sig;
     const page = mk('div', 'page'); page.dataset.p = pi;
     const ph = mk('div', 'ph'); ph.append(mk('span', '', 'Page ' + (P.firstPageNumber + pi)), mk('span', '', `${P.rows} lines × ${P.cols} cells`)); page.append(ph);
-    const ruler = mk('div', 'row ruler'); for (let c = 1; c <= P.cols; c++) ruler.append(mk('span', 'c', (c === 1 || c % 5 === 0 || c === P.cols) ? String(c) : '·')); page.append(ruler);
     rows.forEach((r, ri) => {
-      const row = mk('div', 'row' + (r.pn ? ' pn' : '')); row.dataset.b = r.b; row.dataset.r = ri;
+      const row = mk('div', 'row' + (r.pn ? ' pn' : '')); row.dataset.b = r.b; row.dataset.r = ri; row.dataset.n = ri + 1;
       for (let c = 0; c < P.cols; c++) {   // every cell is shown as it is: [ and ] are real braille cells, words with no sign write nothing
         const chr = r.text[c] || ' ';
         row.append(mk('span', chr === ' ' ? 'c e' : 'c', chr === ' ' ? '\u00a0' : chr));
