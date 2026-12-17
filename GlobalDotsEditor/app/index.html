@@ -13,6 +13,7 @@
   <div id="projName" class="projname" title="Click to name / rename your project" role="button" tabindex="0">Untitled project</div>
   <span id="saveState" class="savestate" aria-live="polite"></span>
   <div class="spacer"></div>
+  <button id="bCat" hidden title="Category">📁 Category</button>
   <button id="bNew">New</button>
   <button id="bOpen">Open…</button>
   <button id="bSave" class="primary">Save</button>
@@ -94,7 +95,6 @@
         <div id="optFolder"></div>
         <div class="btnrow"><button id="bChangeFolder">Change folder…</button></div>
         <div class="note">The editor always uses the same folder (the one you chose first) until you change it here.</div>
-        <h3>You</h3>
         <div class="btnrow"><button id="userTag" title="Your name: your projects are kept in your own folder" hidden></button></div>
         <h3>Program</h3>
         <div class="optgrid"><button id="bSettings">Settings…</button><button id="bExit" title="Stop the program">Exit</button></div>
@@ -140,7 +140,13 @@
 <dialog id="dlgName"><form method="dialog"><h3>Project name</h3><p class="note">The name is used for the folder, the saved work, the source .txt and the .brl file.</p>
   <input id="nameInput" type="text" maxlength="80" placeholder="e.g. Lesson 12"><div class="btns"><button value="cancel">Cancel</button><button value="ok" class="primary" id="nameOk">OK</button></div></form></dialog>
 
-<dialog id="dlgOpen"><form method="dialog"><h3>Open project</h3><div id="openList" class="list"></div><div class="btns"><button value="cancel">Close</button></div></form></dialog>
+<dialog id="dlgOpen"><form method="dialog"><h3>Open project</h3><label id="openCatRow" hidden>Category <select id="openCat"></select></label><div id="openList" class="list"></div><div class="btns"><button value="cancel">Close</button></div></form></dialog>
+
+<dialog id="dlgCat"><form method="dialog" onsubmit="return false"><h3>Category</h3><p class="note" id="catNote"></p>
+  <div id="catList" class="list"></div>
+  <label>New category <span class="catnew"><input id="catInput" type="text" maxlength="60" placeholder="e.g. Watchtower"><button type="button" id="catAdd" class="primary">＋ Add</button></span></label>
+  <div id="catMsg" class="warn"></div>
+  <div class="btns"><button value="cancel">Close</button></div></form></dialog>
 
 <dialog id="dlgSymbol"><form method="dialog"><h3>Add word / symbol</h3>
   <label>Word or phrase <input id="symWord" type="text" placeholder="e.g. Preaching"></label>
