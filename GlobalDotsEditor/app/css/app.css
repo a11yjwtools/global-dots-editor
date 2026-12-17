@@ -244,3 +244,24 @@ dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 1
 @media (max-width: 720px) { .optwrap { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); } #optNav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); } }
 #optBody h3 { margin: 26px 0 8px; }
 #optBody h3:first-child { margin-top: 18px; }
+
+/* keyboard shortcuts */
+#keyForm { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 14px; }
+.keyrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.keyrow input.keyin { width: 110px; text-align: center; cursor: pointer; }
+.keyrow input.keyin:focus { outline: 2px solid var(--acc, #2563eb); }
+#ribbon button i { color: var(--muted); font-style: normal; font-size: 10px; margin-left: 6px; }
+
+/* braille window: where the cursor is */
+.row.cur { box-shadow: inset 4px 0 0 #f59e0b; }
+.row .c.cw, .row:nth-child(odd) .c.cw { background: #fcd34d; color: #111; border-radius: 3px; }
+@keyframes gdflash { from { background: #fbbf24; } to { background: var(--hl); } }
+.row.flash { animation: gdflash .7s ease-out; }
+@media (prefers-reduced-motion: reduce) { .row.flash { animation: none; } }
+
+/* words that are not in the dictionary: red X */
+.row .xm { margin-left: 8px; color: #fff; background: #dc2626; font: 700 calc(var(--fs) * .8)/1 system-ui, sans-serif; border-radius: 4px; padding: 0 .35em; align-self: center; cursor: pointer; }
+#unkBar { background: #fef2f2; color: #991b1b; border-bottom: 2px solid #dc2626; padding: 6px 12px; font: 600 14px system-ui, sans-serif; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#unkBar[hidden] { display: none; }
+#unkBar .xbig { color: #dc2626; font-size: 20px; }
+#unkBar .xw { background: #fff; color: #991b1b; border: 1px solid #dc2626; border-radius: 4px; padding: 1px 8px; font: inherit; cursor: pointer; }
