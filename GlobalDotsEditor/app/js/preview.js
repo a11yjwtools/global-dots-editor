@@ -35,12 +35,6 @@ function render() {
     if (host.children[pi]) host.replaceChild(page, host.children[pi]); else host.append(page);
   });
   sigs.length = st.pages.length;
-  const bar = $('#unkBar'), u = st.unk || []; bar.hidden = !u.length; bar.textContent = '';
-  if (u.length) {
-    bar.append(mk('b', 'xbig', '✗'), mk('span', '', ' Not in the dictionary (nothing is written): '));
-    u.slice(0, 40).forEach((w, k) => { const a = mk('button', 'xw', w.word); a.title = 'Go to this word in the editor'; a.onclick = () => ch.postMessage({ t: 'select', b: w.b, pos: w.pos }); bar.append(a); });
-    if (u.length > 40) bar.append(mk('span', '', ' … and ' + (u.length - 40) + ' more'));
-  }
   $('#pageInfo').textContent = `${st.pages.length} page${st.pages.length > 1 ? 's' : ''}`;
   document.title = 'Global Dots preview' + (st.name ? ' - ' + st.name : '');
   highlight();
