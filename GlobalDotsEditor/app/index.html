@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Global Dots Editor</title>
 <link rel="stylesheet" href="css/app.css">
+<script src="js/theme.js"></script>
 </head>
 <body>
 <header id="top">
@@ -29,7 +30,7 @@
   <section id="editor">
     <div class="pane-title">
       <b>Source text</b>
-      <span class="hint">Shown as it will be written in braille · click a paragraph to edit · Enter = new paragraph · Ctrl+1…8 = style</span>
+      <span class="hint">Shown as it will be written in braille · click a paragraph to edit · Enter = new paragraph · Alt+1…8 = style</span>
     </div>
     <div id="ribbon" title="Click a style to apply it to the paragraph you are in"></div>
     <div id="blocks"></div>
@@ -85,6 +86,8 @@
         </div>
         <h3>Preview window</h3>
         <div class="optgrid"><button id="bPreviewOpen">⧉ Open / show the preview window <small>Alt+P</small></button></div>
+        <h3>Colours</h3>
+        <div class="themeseg" id="themeSeg" role="group" aria-label="Colour theme"><button data-t="light">Light (paper)</button><button data-t="dark">Dark</button><button data-t="auto">Automatic</button></div>
         <h3>Text size in the editor</h3>
         <div class="btnrow"><button id="eOut" title="Smaller text">A−</button><button id="eIn" title="Bigger text">A+</button></div>
         <h3>Where your work is saved</h3>
